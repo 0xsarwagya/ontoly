@@ -22,6 +22,10 @@ All notable Ontoly changes are tracked here.
 - **TypeScript calls made inside callbacks have `CALLS` edges.** The walker stopped at every nested function, so calls in `run: async () => …`, `cache.get(key, () => …)` or `ids.map((id) => …)` were dropped. Anonymous callbacks now belong to the enclosing owner; declared functions, methods and classes still own their own calls. On a large NestJS service, called methods with no incoming call went from 255 of 2,096 (12%) to 41 (2%).
   - Constructors, get/set accessors, property initializers and static blocks attribute their calls to the class.
   - The TypeScript frontend cache is now `1.2.0`, so the first build after upgrading analyzes TypeScript files again.
+- **Search ranks an exact identifier first.** A method is named `Class.method`, so searching its bare name never counted as exact, and fuzzy matches with larger boosts came first: `ontoly search createProjectWithTenant` ranked `SignalsTenantService.createProjectWithTenant` 3rd, behind `createProject` and `SaasAuthService`. When the query is one identifier or a dotted name such as `Class.method`, entries with exactly that name now come before every other match, case-sensitive matches before case-insensitive ones, each group in score order. A member's bare name counts, as in `ontoly query`. On a large NestJS service, of 403 sampled identifiers, the exact name ranked first for 288 with `search`, 283 with `locate` and 307 with `evidence`; it now does for all 403.
+  - `search`, `find`, `locate` and the MCP search tools share this ranking. `evidence` seeds its pack with the exact-named nodes that `locate` returns, so it follows the same order.
+  - Exact names the inverted index skips, such as stop words or names in a full term bucket, are looked up directly, and an exact match is kept even when its score is 0. Its confidence is calibrated like other exact matches.
+  - Queries of more than one word rank as before, and the semantic index is unchanged. `hasExactName(entry, query)` is exported from `@0xsarwagya/ontoly-core`.
 
 ## 1.3.6
 

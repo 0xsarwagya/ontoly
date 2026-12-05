@@ -14,6 +14,7 @@ import {
   compareCodeUnits,
   createSemanticIndex,
   findFeature,
+  hasExactName,
   resolveIntent,
   type SemanticIndex,
   type SemanticSearchResult,
@@ -1113,8 +1114,13 @@ function evidencePackCapability(context: CapabilityContext, input: CapabilityInp
   const directId = readText(input, "id");
   const direct = directId ? context.query.findNode(directId) : undefined;
   const candidateNodes = evidencePackCandidates(context, query, semantic, direct);
+  const exactNameNodes = semantic.candidates
+    .filter((candidate) => hasExactName(candidate.entry, query))
+    .map((candidate) => context.query.findNode(candidate.nodeId))
+    .filter(isNode);
   const seedNodes = uniqueNodesInOrder([
     ...(direct ? [direct] : []),
+    ...exactNameNodes,
     ...(resolved.node ? [resolved.node] : []),
     ...resolved.matches.slice(0, Math.min(3, limit)),
   ]);
