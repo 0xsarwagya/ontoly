@@ -2,6 +2,16 @@
 
 All notable Ontoly changes are tracked here.
 
+## Unreleased
+
+### Fixed
+
+- **Python calls through instance attributes have `CALLS` edges.** `self._endpoint.request()` resolved to nothing, even when `__init__` declared `endpoint: TokenEndpoint`. An attribute's class now comes from its annotation (`self.x: T = ...` or a class-level `x: T`); without one, every assignment must name the same class, through an annotated parameter (`self.x = param`) or a constructor call (`self.x = T(...)`). On a 72-file SDK, 217 more calls resolve, and methods called through `self.<field>` with no incoming call went from 13 of 18 to 1, a call on a built-in `set`.
+  - `Optional[T]`, `T | None`, `Union[T, None]`, string annotations and generic arguments name `T`, and chains such as `self.config.http.get()` resolve link by link.
+  - Methods and attributes are found on base classes while each class has a single base, for `self.method()` too.
+  - An attribute whose type is unknown, third-party or conflicting, or that is bound by tuple unpacking, still gets no edge.
+  - The Python semantic model and the Python frontend cache are now `1.2.0`, so the first build after upgrading parses Python files again.
+
 ## 1.3.6
 
 ### Fixed
