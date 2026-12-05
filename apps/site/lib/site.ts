@@ -1,3 +1,5 @@
+import sitePackage from "../package.json";
+
 export const SITE = {
   name: "Ontoly",
   url: "https://ontoly.xyz",
@@ -14,7 +16,7 @@ export const SITE = {
   skillsSh: "https://www.skills.sh/?q=0xsarwagya/ontoly",
   releases: "https://github.com/0xsarwagya/ontoly/releases",
   sponsor: "https://github.com/sponsors/0xsarwagya",
-  version: "1.3.0",
+  version: sitePackage.version,
   keywords: [
     "Ontoly",
     "Software Graph",

@@ -13,9 +13,11 @@ graph through MCP or plugins, but every LLM-facing Ontoly workflow must use
 
 ## What languages are supported?
 
-JavaScript and TypeScript are supported through one Compiler API frontend,
-including ESM, CommonJS, JSX, and TSX. OpenAPI is also available as a frontend.
-Other languages remain planned through RFCs and plugins.
+JavaScript, TypeScript, Python, and Go are supported by first-class frontends.
+JavaScript and TypeScript, including ESM, CommonJS, JSX, and TSX, go through the
+TypeScript Compiler API; Python and Go go through tree-sitter. OpenAPI ships as
+an experimental frontend. Other languages remain planned through RFCs and
+plugins. See [Known Limitations](known-limitations.md).
 
 ## Where are artifacts written?
 
