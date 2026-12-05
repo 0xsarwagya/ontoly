@@ -14,19 +14,19 @@ export const SOURCE_LANGUAGES: readonly SourceLanguage[] = [
     isSupported: true,
   },
   { language: "go", extensions: [".go"], manifests: ["go.mod"], isSupported: true },
-  unsupportedLanguage("java", [".java"]),
-  unsupportedLanguage("kotlin", [".kt", ".kts"]),
-  unsupportedLanguage("scala", [".scala"]),
-  unsupportedLanguage("csharp", [".cs"]),
-  unsupportedLanguage("c", [".c", ".h"]),
-  unsupportedLanguage("cpp", [".cpp", ".cc", ".cxx", ".hpp"]),
-  unsupportedLanguage("rust", [".rs"]),
-  unsupportedLanguage("ruby", [".rb"]),
-  unsupportedLanguage("php", [".php"]),
-  unsupportedLanguage("swift", [".swift"]),
-  unsupportedLanguage("dart", [".dart"]),
+  defineUnsupportedLanguage("java", [".java"]),
+  defineUnsupportedLanguage("kotlin", [".kt", ".kts"]),
+  defineUnsupportedLanguage("scala", [".scala"]),
+  defineUnsupportedLanguage("csharp", [".cs"]),
+  defineUnsupportedLanguage("c", [".c", ".h"]),
+  defineUnsupportedLanguage("cpp", [".cpp", ".cc", ".cxx", ".hpp"]),
+  defineUnsupportedLanguage("rust", [".rs"]),
+  defineUnsupportedLanguage("ruby", [".rb"]),
+  defineUnsupportedLanguage("php", [".php"]),
+  defineUnsupportedLanguage("swift", [".swift"]),
+  defineUnsupportedLanguage("dart", [".dart"]),
 ];
 
-function unsupportedLanguage(language: string, extensions: readonly string[]): SourceLanguage {
+function defineUnsupportedLanguage(language: string, extensions: readonly string[]): SourceLanguage {
   return { language, extensions, manifests: [], isSupported: false };
 }

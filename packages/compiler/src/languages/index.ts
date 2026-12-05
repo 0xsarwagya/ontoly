@@ -40,18 +40,18 @@ export function gradeLanguageSupport(languages: readonly LanguageInventory[]): L
 }
 
 function findShallowestManifest(files: readonly string[], manifests: readonly string[]): string | null {
-  const patterns = manifests.map(toManifestPattern);
-  const depthOf = (file: string): number => file.split("/").length;
+  const patterns = manifests.map(convertManifestToPattern);
+  const countPathDepth = (file: string): number => file.split("/").length;
 
   return files
     .filter((file) => patterns.some((pattern) => pattern.test(basename(file))))
     .reduce<string | null>(
-      (shallowest, file) => (shallowest === null || depthOf(file) < depthOf(shallowest) ? file : shallowest),
+      (shallowest, file) => (shallowest === null || countPathDepth(file) < countPathDepth(shallowest) ? file : shallowest),
       null,
     );
 }
 
-function toManifestPattern(manifest: string): RegExp {
+function convertManifestToPattern(manifest: string): RegExp {
   const escaped = manifest.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
   return new RegExp(`^${escaped.replace(/\*/g, ".*")}$`);
 }

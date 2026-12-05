@@ -5,7 +5,7 @@ import { doctorRepository } from "@0xsarwagya/ontoly-compiler";
 import { describe, expect, it } from "vitest";
 import { SOURCE_LANGUAGES } from "../src/languages";
 
-async function repositoryWith(paths: readonly string[]): Promise<string> {
+async function createRepositoryWith(paths: readonly string[]): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "ontoly-doctor-languages-"));
   for (const path of paths) {
     await mkdir(dirname(join(root, path)), { recursive: true });
@@ -15,7 +15,7 @@ async function repositoryWith(paths: readonly string[]): Promise<string> {
 }
 
 async function outlineDoctorReport(paths: readonly string[]) {
-  const report = await doctorRepository(await repositoryWith(paths), SOURCE_LANGUAGES);
+  const report = await doctorRepository(await createRepositoryWith(paths), SOURCE_LANGUAGES);
   return {
     support: report.support,
     isPackageJsonOk: report.checks.find((check) => check.name === "package.json")?.ok,
