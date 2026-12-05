@@ -25,6 +25,16 @@ describe.skipIf(!existsSync(cli))("CLI input handling", () => {
     expect(JSON.parse(String(result.stdout)).query).toBe("helper");
   });
 
+  it("reports a graph built before its sources changed as stale", () => {
+    const cwd = repositoryWithOneFunction();
+    spawnSync(process.execPath, [cli, "build", "."], { cwd, encoding: "utf8" });
+    writeFileSync(join(cwd, "index.ts"), "export function helper(): string {\n  return \"changed\";\n}\n");
+
+    const result = spawnSync(process.execPath, [cli, "query", "find", "helper", "--json"], { cwd, encoding: "utf8" });
+
+    expect(JSON.parse(String(result.stdout)).graphFreshness).toMatchObject({ isStale: true, changedFiles: 1 });
+  });
+
   it("answers an MCP request that has no trailing newline", () => {
     const result = runCli(["mcp"], "{\"capability\":\"GraphStatistics\"}");
 

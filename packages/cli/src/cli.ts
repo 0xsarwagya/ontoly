@@ -33,6 +33,8 @@ import {
 import {
   buildSoftwareGraph,
   buildSoftwareGraphWithArtifacts,
+  checkGraphFreshness,
+  describeGraphFreshness,
   doctorRepository,
   initializeOntolyProject,
   watchSoftwareGraph,
@@ -43,6 +45,8 @@ import {
   type DoctorCheck,
   type LanguageInventory,
   type LanguageSupport,
+  type GraphFreshness,
+  type SourceSnapshot,
 } from "@0xsarwagya/ontoly-compiler";
 import {
   compareCodeUnits,
@@ -469,6 +473,7 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
     });
     const graph = result.graph ? graphForRepositorySource(result.graph, repository.source) : undefined;
     const semanticModel = semanticModelFromCompilerProducts(result.products, repository.source);
+    const sourceSnapshot = repository.source.kind === "local" ? result.sourceSnapshot : undefined;
     let artifacts = result.artifacts;
 
     if (graph && result.status !== "failed" && writeCompilerArtifacts && repository.source.kind === "remote") {
@@ -520,6 +525,7 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
         ),
         graph,
         semanticModel,
+        sourceSnapshot,
         cli,
         source: repository.source,
       });
@@ -615,6 +621,7 @@ async function outputCommand(cli: ParsedCli): Promise<void> {
       outputDir,
       graph,
       semanticModel,
+      sourceSnapshot: repository.source.kind === "local" ? result.sourceSnapshot : undefined,
       cli,
       source: repository.source,
     });
@@ -794,13 +801,14 @@ async function watchCommand(cli: ParsedCli): Promise<void> {
 }
 
 async function inspectCommand(cli: ParsedCli): Promise<void> {
-  const graph = await loadOrBuildGraph(cli, { positionalRoot: false });
+  const { graph, freshness } = await loadGraphForReading(cli, { positionalRoot: false });
   const query = createQueryEngine(graph);
   const target = cli.positional[0];
 
   if (!target) {
     if (flagBoolean(cli, "json")) {
-      logger.write(JSON.stringify({ graph: summarizeGraph(graph), stats: query.stats() }, null, 2));
+      const summary = { graph: summarizeGraph(graph), stats: query.stats() };
+      logger.write(JSON.stringify(withGraphFreshness(summary, freshness), null, 2));
       return;
     }
 
@@ -811,7 +819,7 @@ async function inspectCommand(cli: ParsedCli): Promise<void> {
   const inspection = inspectTarget(query, target);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(inspection, null, 2));
+    logger.write(JSON.stringify(withGraphFreshness(inspection, freshness), null, 2));
     return;
   }
 
@@ -862,7 +870,7 @@ async function traceCommand(cli: ParsedCli): Promise<void> {
     });
   }
 
-  const graph = await loadOrBuildGraph(cli, { positionalRoot: false });
+  const { graph, freshness } = await loadGraphForReading(cli, { positionalRoot: false });
   const query = createQueryEngine(graph);
   const depth = Number(flagString(cli, "depth", "3"));
   const node = resolveNode(query, id);
@@ -874,7 +882,7 @@ async function traceCommand(cli: ParsedCli): Promise<void> {
   }
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(trace, null, 2));
+    logger.write(JSON.stringify(withGraphFreshness(trace, freshness), null, 2));
     return;
   }
 
@@ -1027,7 +1035,7 @@ async function capabilityCommand(
     readonly positionalRoot?: boolean | undefined;
   } = {},
 ): Promise<void> {
-  const graph = await loadOrBuildGraph(cli, { positionalRoot: options.positionalRoot ?? false });
+  const { graph, freshness } = await loadGraphForReading(cli, { positionalRoot: options.positionalRoot ?? false });
   const engine = await createCapabilityEngineForCli(cli, graph);
   const input = capabilityInputFromCli(cli, options);
   if (capability === "ImplementationPlan" && !flagBoolean(cli, "json")) {
@@ -1036,7 +1044,7 @@ async function capabilityCommand(
   const result = engine.execute(capability, input);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(capabilityResultToJson(result), null, 2));
+    logger.write(JSON.stringify(withGraphFreshness(capabilityResultToJson(result), freshness), null, 2));
     return;
   }
 
@@ -1215,14 +1223,14 @@ function capabilityInputFromCli(
 async function coverageCommand(cli: ParsedCli): Promise<void> {
   const root = rootFromCli(cli);
   const outputDir = flagString(cli, "output", ".ontoly");
-  const graph = await loadOrBuildGraph(cli);
+  const { graph, freshness } = await loadGraphForReading(cli);
   const report = analyzeSemanticCoverage(graph);
   await writeCoverageArtifacts(root, outputDir, report);
 
   const format = flagString(cli, "format", flagBoolean(cli, "json") ? "json" : "human");
 
   if (format === "json") {
-    logger.write(JSON.stringify(report, null, 2));
+    logger.write(JSON.stringify(withGraphFreshness(report, freshness), null, 2));
     return;
   }
 
@@ -1267,14 +1275,18 @@ async function searchCommand(cli: ParsedCli): Promise<void> {
 
   // Search needs only the index. Parsing the graph is for checking the index against it, or rebuilding it.
   const root = rootFromCli(cli, { positional: false });
-  const index = await loadCurrentSemanticIndex({ root: resolve(root), directory: await artifactDirectoryForCli(cli, root) })
+  const [persistedIndex, freshness] = await Promise.all([
+    loadCurrentSemanticIndex({ root: resolve(root), directory: await artifactDirectoryForCli(cli, root) }),
+    checkGraphFreshnessForCli(cli, root),
+  ]);
+  const index = persistedIndex
     ?? await loadSemanticIndexForCli(cli, await loadOrBuildGraph(cli, { positionalRoot: false }));
   const category = searchCategoryFromCli(cli);
   const limit = flagNumber(cli, "limit", 10);
   const result = executeSearch(index, queryText, category, limit, cli.command);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(searchResultToJson(result), null, 2));
+    logger.write(JSON.stringify(withGraphFreshness(searchResultToJson(result), freshness), null, 2));
     return;
   }
 
@@ -1293,12 +1305,12 @@ async function queryCommand(cli: ParsedCli): Promise<void> {
     });
   }
 
-  const graph = await loadOrBuildGraph(cli, { positionalRoot: false });
+  const { graph, freshness } = await loadGraphForReading(cli, { positionalRoot: false });
   const query = createQueryEngine(graph);
   const result = executeQueryOperation(query, operation, target, Number(flagString(cli, "depth", "3")));
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(result, null, 2));
+    logger.write(JSON.stringify(withGraphFreshness(result, freshness), null, 2));
     return;
   }
 
@@ -2326,6 +2338,31 @@ async function loadOrBuildGraph(
   }
 }
 
+/** The graph for a read command, checked against the work tree while it loads. */
+async function loadGraphForReading(
+  cli: ParsedCli,
+  options: { readonly positionalRoot?: boolean | undefined } = {},
+): Promise<{ readonly graph: SoftwareGraph; readonly freshness: GraphFreshness | undefined }> {
+  const root = rootFromCli(cli, { positional: options.positionalRoot ?? true });
+  const [graph, freshness] = await Promise.all([loadOrBuildGraph(cli, options), checkGraphFreshnessForCli(cli, root)]);
+  return { graph, freshness };
+}
+
+/** Warns on stderr when the persisted graph is stale or in another format. Undefined when there is no graph. */
+async function checkGraphFreshnessForCli(cli: ParsedCli, root: string): Promise<GraphFreshness | undefined> {
+  const directory = await artifactDirectoryForCli(cli, root);
+  const freshness = await checkGraphFreshness(root, directory);
+  const problem = freshness && describeGraphFreshness(freshness, directory);
+  if (problem) {
+    logger.warning(problem);
+  }
+  return freshness;
+}
+
+function withGraphFreshness(output: unknown, freshness: GraphFreshness | undefined): unknown {
+  return freshness && isJsonObject(output) ? { ...output, graphFreshness: freshness } : output;
+}
+
 async function loadSemanticIndexForCli(cli: ParsedCli, graph: SoftwareGraph): Promise<SemanticIndex> {
   const root = rootFromCli(cli, { positional: false });
   const outputDir = await artifactDirectoryForCli(cli, root);
@@ -2438,6 +2475,7 @@ async function writeOutputBundle(input: {
   readonly outputDir: string;
   readonly graph: SoftwareGraph;
   readonly semanticModel?: TypeScriptProject | undefined;
+  readonly sourceSnapshot?: SourceSnapshot | undefined;
   readonly cli: ParsedCli;
   readonly source: RepositorySource;
 }): Promise<OntolyOutputBundle> {
@@ -2446,6 +2484,7 @@ async function writeOutputBundle(input: {
     directory: input.outputDir,
     graph: input.graph,
     semanticModel: flagBoolean(input.cli, "no-semantic") ? undefined : input.semanticModel,
+    sourceSnapshot: input.sourceSnapshot,
     source: sourceSummary(input.source) as { readonly kind: "local" | "remote"; readonly remote?: string | undefined },
     includeHtml: !flagBoolean(input.cli, "no-html"),
     maxHtmlNodes: flagNumber(input.cli, "max-nodes", 2500),
@@ -5277,6 +5316,10 @@ function doctorRecommendations(checks: readonly DoctorCheck[], support: Language
 
   if (byName.get("graph artifacts")?.ok === false) {
     recommendations.push("Run ontoly build . to generate ontoly-output/SoftwareGraph.json.");
+  }
+
+  if (byName.get("graph freshness")?.ok === false) {
+    recommendations.push("Run ontoly build . to rebuild the Software Graph from the current sources.");
   }
 
   if (recommendations.length === 0) {
