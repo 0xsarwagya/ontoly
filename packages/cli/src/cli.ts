@@ -1709,8 +1709,8 @@ async function semanticsCommand(cli: ParsedCli): Promise<void> {
   const knownActions = new Set(["build", "inspect", "validate"]);
   const first = cli.positional[0];
   const action = first && knownActions.has(first) ? first : "build";
-  const rootIndex = action === "build" && first !== "build" ? 0 : 1;
-  const root = semanticsRootFromCli(cli, rootIndex);
+  const positionalIndex = action === "build" && first !== "build" ? 0 : 1;
+  const root = action === "inspect" ? flagString(cli, "root", ".") : semanticsRootFromCli(cli, positionalIndex);
   const outputDir = flagString(cli, "output", ".ontoly");
 
   switch (action) {
@@ -1766,7 +1766,7 @@ async function semanticsCommand(cli: ParsedCli): Promise<void> {
     }
 
     case "inspect": {
-      const query = cli.positional[rootIndex] ?? flagString(cli, "query", "");
+      const query = cli.positional[positionalIndex] ?? flagString(cli, "query", "");
       const artifact = await loadSemanticsArtifactForCli(root, outputDir);
 
       if (!query) {
