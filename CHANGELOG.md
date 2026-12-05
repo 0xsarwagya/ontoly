@@ -20,6 +20,7 @@ All notable Ontoly changes are tracked here.
 
 ### Fixed
 
+- **`ontoly semantics inspect <query>` reads the query, not a root.** Without `--root`, the query was taken as the repository root, so the documented `ontoly semantics inspect "sleep duration thresholds" --json` failed with ONTOLY5302. `inspect` now reads its root from `--root` or the current directory; `build` and `validate` still take the root as their argument.
 - **Python calls through instance attributes have `CALLS` edges.** `self._endpoint.request()` resolved to nothing, even when `__init__` declared `endpoint: TokenEndpoint`. An attribute's class now comes from its annotation (`self.x: T = ...` or a class-level `x: T`); without one, every assignment must name the same class, through an annotated parameter (`self.x = param`) or a constructor call (`self.x = T(...)`). On a 72-file SDK, 217 more calls resolve, and methods called through `self.<field>` with no incoming call went from 13 of 18 to 1, a call on a built-in `set`.
   - `Optional[T]`, `T | None`, `Union[T, None]`, string annotations and generic arguments name `T`, and chains such as `self.config.http.get()` resolve link by link.
   - Methods and attributes are found on base classes while each class has a single base, for `self.method()` too.
