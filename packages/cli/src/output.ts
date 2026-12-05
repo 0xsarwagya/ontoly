@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import {
   analyzeSemanticCoverage,
@@ -14,6 +14,7 @@ import {
   type SoftwareGraphNode,
 } from "@0xsarwagya/ontoly-core";
 import { writeGraphAlias, writeJsonFile } from "@0xsarwagya/ontoly-cache";
+import { SOURCE_SNAPSHOT_FILE, type SourceSnapshot } from "@0xsarwagya/ontoly-compiler";
 import { createSemanticIndex, encodeSemanticIndex } from "@0xsarwagya/ontoly-core";
 import { createInteractiveHtmlGraph } from "@0xsarwagya/ontoly-plugin-html";
 import { createQueryEngine, type QueryEngine } from "@0xsarwagya/ontoly-query";
@@ -25,6 +26,8 @@ export interface OntolyOutputBundleOptions {
   readonly graph: SoftwareGraph;
   readonly semanticModel?: TypeScriptProject | undefined;
   readonly source?: OntolyOutputSource | undefined;
+  /** The sources the graph was built from, which read commands compare with the work tree. */
+  readonly sourceSnapshot?: SourceSnapshot | undefined;
   readonly includeHtml?: boolean | undefined;
   readonly maxHtmlNodes?: number | undefined;
   readonly maxHtmlEdges?: number | undefined;
@@ -43,7 +46,7 @@ export interface OntolyOutputBundle {
 }
 
 export interface OutputBundleManifest {
-  readonly version: "2.0.0";
+  readonly version: "2.1.0";
   readonly repository: {
     readonly name: string;
     readonly root: string;
@@ -61,6 +64,11 @@ export interface OutputBundleManifest {
     readonly edges: number;
     readonly diagnostics: number;
   };
+  readonly sources?: {
+    readonly fingerprint: string;
+    readonly commit: string | null;
+    readonly files: number;
+  } | undefined;
   readonly artifacts: Record<string, readonly string[]>;
   readonly files: readonly string[];
 }
@@ -115,6 +123,11 @@ export async function createOntolyOutputBundle(
   await writeJson("statistics.json", query.stats());
   await writeJson("coverage.json", coverage);
   await writeJson("quality.json", createQualityReport(coverage));
+  if (options.sourceSnapshot) {
+    await writeJson(SOURCE_SNAPSHOT_FILE, options.sourceSnapshot);
+  } else {
+    await rm(join(directory, SOURCE_SNAPSHOT_FILE), { force: true });
+  }
 
   if (options.semanticModel) {
     // Loaded here so that importing this module doesn't load the TypeScript compiler.
@@ -169,7 +182,7 @@ export async function createOntolyOutputBundle(
     }));
   }
 
-  const manifest = createManifest(graph, files, options.source);
+  const manifest = createManifest(graph, files, options.source, options.sourceSnapshot);
   // Small and read by people, so kept indented.
   await writeBundleFile(directory, "manifest.json", `${JSON.stringify(manifest, null, 2)}\n`);
   files.push("manifest.json");
@@ -196,11 +209,13 @@ function createManifest(
   graph: SoftwareGraph,
   files: readonly string[],
   source?: OntolyOutputSource | undefined,
+  sourceSnapshot?: SourceSnapshot | undefined,
 ): OutputBundleManifest {
   const allFiles = [...files, "manifest.json"].sort();
   return {
     // 2.0.0: no nodes/all.json or relationships/all.json, and community files hold ids instead of nodes and edges.
-    version: "2.0.0",
+    // 2.1.0: sources and sources.json.
+    version: "2.1.0",
     repository: {
       name: graph.repository.name,
       root: graph.repository.root,
@@ -218,6 +233,11 @@ function createManifest(
       edges: graph.edges.length,
       diagnostics: graph.diagnostics.length,
     },
+    sources: sourceSnapshot && {
+      fingerprint: sourceSnapshot.fingerprint,
+      commit: sourceSnapshot.commit,
+      files: sourceSnapshot.sources.length,
+    },
     artifacts: {
       canonical: [
         "SoftwareGraph.json",
@@ -227,6 +247,7 @@ function createManifest(
         "indexes.json",
         "index.json",
         "statistics.json",
+        ...(sourceSnapshot ? [SOURCE_SNAPSHOT_FILE] : []),
       ],
       semantic: ["index.json", "semantic-model.json", "coverage.json", "quality.json"].filter((file) => allFiles.includes(file)),
       reports: allFiles.filter((file) => file.startsWith("reports/")),

@@ -14,6 +14,12 @@ import { createCompilerContext, createCompilerInvocation, defineOntolyConfig } f
 import { compilerDiagnostic } from "./diagnostics";
 import { executeCompilerPipeline, createDefaultCompilerStages } from "./pipeline";
 import { detectSourceLanguages, gradeLanguageSupport } from "./languages";
+import {
+  checkGraphFreshness,
+  createSourceSnapshot,
+  describeGraphFreshness,
+  replaceSourceSnapshot,
+} from "./freshness";
 import { discoverRepository, pathExists } from "./repository";
 import type {
   BuildSoftwareGraphOptions,
@@ -31,6 +37,7 @@ export * from "./context";
 export * from "./cache";
 export * from "./diagnostics";
 export * from "./execution";
+export * from "./freshness";
 export * from "./graph";
 export * from "./memory";
 export * from "./passes";
@@ -87,6 +94,12 @@ export async function buildSoftwareGraphWithArtifacts(
   const diagnostics = context.diagnostics.list();
   const graph = state.graph;
   const status = state.fatal || !graph ? "failed" : "success";
+  const sourceSnapshot = graph && state.sources && !invocation.sourceProvider
+    ? await createSourceSnapshot(invocation.root, state.sources.sources, context.config.exclude)
+    : undefined;
+  if (state.artifacts) {
+    await replaceSourceSnapshot(state.artifacts.directory, sourceSnapshot);
+  }
 
   if (!graph) {
     context.diagnostics.add(
@@ -120,6 +133,7 @@ export async function buildSoftwareGraphWithArtifacts(
     },
     profile,
     products: state.products,
+    sourceSnapshot,
   };
 }
 
@@ -131,6 +145,7 @@ export async function writeGraphArtifacts(
   },
 ): Promise<GraphArtifactPaths> {
   const artifacts = await persistGraph(graph, options);
+  await replaceSourceSnapshot(artifacts.directory, undefined);
   await persistCompilerCache(options, {
     pipeline: "skeleton",
     graphHash: graph.metadata.deterministicHash,
@@ -149,6 +164,7 @@ export async function doctorRepository(
     directory: graphDirectory ?? DEFAULT_BUILD_OUTPUT_DIRECTORY,
   });
   const languages = detectSourceLanguages(discovery.files, sourceLanguages);
+  const freshnessChecks = graphDirectory === undefined ? [] : await doctorGraphFreshness(discovery.root, graphDirectory);
 
   const checks = [
     checkPackageJson(discovery.packageJsonPath, languages, sourceLanguages),
@@ -162,6 +178,7 @@ export async function doctorRepository(
       ok: graphDirectory !== undefined,
       message: graphPaths.graph,
     },
+    ...freshnessChecks,
   ];
 
   return { checks, languages, support: gradeLanguageSupport(languages) };
@@ -189,6 +206,19 @@ function checkPackageJson(
     ok: !isPackageJsonNeeded,
     message: isPackageJsonNeeded ? "No package.json found." : "No package.json found; none of the sources needs one.",
   };
+}
+
+async function doctorGraphFreshness(root: string, graphDirectory: string): Promise<readonly DoctorCheck[]> {
+  const freshness = await checkGraphFreshness(root, graphDirectory);
+  if (!freshness) {
+    return [];
+  }
+  const problem = describeGraphFreshness(freshness, graphDirectory);
+  return [{
+    name: "graph freshness",
+    ok: problem === undefined,
+    message: problem ?? "The graph matches the sources it was built from.",
+  }];
 }
 
 export function watchSoftwareGraph(options: WatchSoftwareGraphOptions = {}): WatchHandle {

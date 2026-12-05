@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { access, lstat, readFile, readdir } from "node:fs/promises";
+import { access, lstat, readFile, readdir, stat } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { compareCodeUnits, normalizePath } from "@0xsarwagya/ontoly-core";
@@ -99,10 +99,15 @@ export async function createSourceInventory(
   const sources = await runDeterministicTasks(
     files,
     async (file): Promise<SourceArtifact> => {
+      const absolutePath = join(root, file);
+      // Stat before reading: a write in between leaves an older mtime, so a freshness check rehashes the file.
+      const { size, mtimeMs } = await stat(absolutePath);
       return {
         path: file,
         kind: classifySource(file),
-        digest: sha256Digest(await readFile(join(root, file))),
+        digest: sha256Digest(await readFile(absolutePath)),
+        size,
+        modifiedMs: mtimeMs,
       };
     },
     workers,
@@ -113,7 +118,7 @@ export async function createSourceInventory(
   };
 }
 
-function sha256Digest(contents: string | Buffer): string {
+export function sha256Digest(contents: string | Buffer): string {
   return `sha256:${createHash("sha256").update(contents).digest("hex")}`;
 }
 
@@ -182,15 +187,13 @@ export async function findUp(fileName: string, start: string): Promise<string | 
 }
 
 async function discoverFiles(root: string, extraIgnored: readonly string[] = []): Promise<readonly string[]> {
-  const files: string[] = [];
-  const ignoredParts = buildIgnoredParts(extraIgnored);
-  const ignoredPrefixes = extraIgnored.filter((part) => part.includes("/")).map(normalizePath);
-
-  const listed = await listGitWorkTreeFiles(root);
+  const listed = await listGitWorkTreeCandidates(root, extraIgnored);
   if (listed) {
-    return listed.filter((path) => !shouldIgnorePath(path, ignoredParts, ignoredPrefixes)).sort();
+    return (await keepRegularFiles(root, listed)).sort();
   }
 
+  const files: string[] = [];
+  const isIgnored = createIgnoredPathMatcher(extraIgnored);
   const walk = async (directory: string): Promise<void> => {
     const entries = await readdir(directory, { withFileTypes: true });
 
@@ -198,7 +201,7 @@ async function discoverFiles(root: string, extraIgnored: readonly string[] = [])
       const absolute = join(directory, entry.name);
       const relativePath = normalizePath(relative(root, absolute));
 
-      if (shouldIgnorePath(relativePath, ignoredParts, ignoredPrefixes)) {
+      if (isIgnored(relativePath)) {
         continue;
       }
 
@@ -218,13 +221,16 @@ async function discoverFiles(root: string, extraIgnored: readonly string[] = [])
 }
 
 /**
- * The files Git counts as part of the work tree under `root`: tracked, plus untracked and not
- * ignored. `.gitignore`, `.git/info/exclude` and the global excludes all apply, and Git does not
- * descend into nested repositories, such as submodules or worktrees checked out inside the tree.
- * Undefined when `root` is not inside a Git work tree, or Git is unavailable; the caller then
- * walks the directory instead.
+ * The paths Git counts as part of the work tree under `root`, less ignored ones: tracked, plus untracked and not
+ * ignored. `.gitignore`, `.git/info/exclude` and the global excludes all apply, and Git does not descend into nested
+ * repositories, such as submodules or worktrees checked out inside the tree. Not checked against the disk, so a
+ * tracked file deleted from disk and a submodule are listed too. Undefined when `root` is not inside a Git work
+ * tree, or Git is unavailable; callers then walk the directory instead.
  */
-async function listGitWorkTreeFiles(root: string): Promise<string[] | undefined> {
+export async function listGitWorkTreeCandidates(
+  root: string,
+  extraIgnored: readonly string[] = [],
+): Promise<string[] | undefined> {
   let stdout: string;
   try {
     ({ stdout } = await execFileAsync(
@@ -236,13 +242,24 @@ async function listGitWorkTreeFiles(root: string): Promise<string[] | undefined>
     return undefined;
   }
 
-  const paths = [...new Set(stdout.split("\0").filter((path) => path.length > 0))];
-  // The index still lists a tracked file deleted from disk, and lists a submodule as one entry;
-  // keep regular files only, as the directory walk does.
+  const isIgnored = createIgnoredPathMatcher(extraIgnored);
+  return [...new Set(stdout.split("\0").filter((path) => path.length > 0))]
+    .map(normalizePath)
+    .filter((path) => !isIgnored(path));
+}
+
+/** Regular files only, as the directory walk keeps: Git also lists deleted tracked files and submodules. */
+async function keepRegularFiles(root: string, paths: readonly string[]): Promise<string[]> {
   const regular = await Promise.all(
     paths.map(async (path) => ((await lstat(join(root, path)).catch(() => undefined))?.isFile() ? path : undefined)),
   );
-  return regular.filter((path): path is string => path !== undefined).map(normalizePath);
+  return regular.filter((path): path is string => path !== undefined);
+}
+
+function createIgnoredPathMatcher(extraIgnored: readonly string[]): (path: string) => boolean {
+  const ignoredParts = buildIgnoredParts(extraIgnored);
+  const ignoredPrefixes = extraIgnored.filter((part) => part.includes("/")).map(normalizePath);
+  return (path) => shouldIgnorePath(path, ignoredParts, ignoredPrefixes);
 }
 
 function buildIgnoredParts(extraIgnored: readonly string[]): ReadonlySet<string> {

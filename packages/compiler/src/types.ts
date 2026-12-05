@@ -166,6 +166,9 @@ export interface SourceArtifact {
   readonly path: string;
   readonly kind: "file" | "package" | "config" | "schema" | "unknown";
   readonly digest: string;
+  /** Size and mtime when the file was read; absent for sources from a SourceProvider. */
+  readonly size?: number | undefined;
+  readonly modifiedMs?: number | undefined;
 }
 
 export interface SourceInventory {
@@ -295,6 +298,16 @@ export interface BuildSoftwareGraphResult {
   readonly cache: CompilerCacheView;
   readonly profile: CompilerBuildProfile;
   readonly products: ReadonlyMap<string, unknown>;
+  /** The sources the graph was built from; absent for a SourceProvider build or one without a graph. */
+  readonly sourceSnapshot?: SourceSnapshot | undefined;
+}
+
+export interface SourceSnapshot {
+  readonly fingerprint: string;
+  /** Git HEAD at build time; null outside a Git work tree or before the first commit. */
+  readonly commit: string | null;
+  readonly exclude: readonly string[];
+  readonly sources: readonly SourceArtifact[];
 }
 
 export interface WatchSoftwareGraphOptions extends BuildSoftwareGraphOptions {
