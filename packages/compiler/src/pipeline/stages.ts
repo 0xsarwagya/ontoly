@@ -225,7 +225,7 @@ function createDefaultStage(id: CompilerStageId): CompilerStage {
               ? persistCompilerSnapshot(
                 graph,
                 compilerCacheOptions(context),
-                (productsDigest) => createCompilerCacheManifest(context, state, graph, productsDigest),
+                (productDigests) => createCompilerCacheManifest(context, state, graph, productDigests),
                 Object.fromEntries([...state.products.entries()].sort(([left], [right]) => compareCodeUnits(left, right))),
               )
               : undefined,

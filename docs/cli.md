@@ -132,12 +132,13 @@ ontoly output . --output ontoly-output
 ontoly output . --json
 ```
 
-The bundle includes canonical graph JSON, diagnostics, indexes, statistics,
-semantic coverage, quality, semantic model, report JSONs, node files split by
-type, relationship files split by type, graph community files, and offline HTML
-explorers. Every node and relationship appears once in `SoftwareGraph.json`;
-community files list the ids of theirs (`nodeIds`, `edgeIds`), so look the
-records up there:
+The bundle includes canonical graph JSON, diagnostics, statistics, semantic
+coverage, quality, semantic model, report JSONs, graph community files, and
+offline HTML explorers. Every node and relationship appears once in
+`SoftwareGraph.json`; reports and community files list the ids of theirs (such
+as `nodeIds` and `edgeIds`), so look the records up there. When the compiler
+cache holds the same graph or semantic model, the bundle file is a hard link to
+it rather than a second copy:
 
 ```text
 ontoly-output/
@@ -145,8 +146,6 @@ ontoly-output/
   manifest.json
   sources.json
   reports/
-  nodes/by-type/
-  relationships/by-type/
   communities/
   html/graph.html
   html/architecture.html
@@ -361,6 +360,10 @@ Supported categories:
 
 `search`, `find`, and `locate` return matched concepts, ranked candidate
 symbols, confidence, evidence, and a recommended capability.
+
+When the query is one identifier or a dotted name such as `AuthService.login`,
+entries with exactly that name come first: case-sensitive matches, then
+case-insensitive ones. A method's bare name counts, as in `ontoly query`.
 
 `ontoly query` supports:
 

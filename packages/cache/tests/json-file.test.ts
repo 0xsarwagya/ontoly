@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSoftwareGraph } from "@0xsarwagya/ontoly-core";
 import { describe, expect, it } from "vitest";
-import { loadCurrentSemanticIndex, loadOrCreateSemanticIndex, writeGraphAlias, writeJsonFile } from "../src/index";
+import { loadCurrentSemanticIndex, loadOrCreateSemanticIndex, writeGraphAlias, writeSharedJsonFile, writeJsonFile } from "../src/index";
 
 class Point {
   constructor(
@@ -61,6 +61,30 @@ describe("writeGraphAlias", () => {
     await writeGraphAlias(graph, alias);
 
     expect(await readFile(alias, "utf8")).toBe('{"v":2}\n');
+  });
+});
+
+describe("writeSharedJsonFile", () => {
+  async function writeGraphBesideSharedFile(sharedContents: (graphJson: string) => string): Promise<{ readonly path: string; readonly sharedPath: string }> {
+    const directory = await mkdtemp(join(tmpdir(), "ontoly-graph-file-"));
+    const graph = createSoftwareGraph({ repository: { root: directory, name: "fixture" }, nodes: [], edges: [], fileCount: 0 });
+    const sharedPath = join(directory, "shared.json");
+    await writeFile(sharedPath, sharedContents(`${JSON.stringify(graph)}\n`), "utf8");
+    const path = join(directory, "SoftwareGraph.json");
+    await writeSharedJsonFile(path, graph, sharedPath);
+    return { path, sharedPath };
+  }
+
+  it("links to a shared file that holds the same bytes", async () => {
+    const { path, sharedPath } = await writeGraphBesideSharedFile((graphJson) => graphJson);
+
+    expect((await stat(path)).ino).toBe((await stat(sharedPath)).ino);
+  });
+
+  it("keeps its own copy when the shared file differs", async () => {
+    const { path, sharedPath } = await writeGraphBesideSharedFile((graphJson) => graphJson.replace("fixture", "fixturf"));
+
+    expect((await stat(path)).ino).not.toBe((await stat(sharedPath)).ino);
   });
 });
 

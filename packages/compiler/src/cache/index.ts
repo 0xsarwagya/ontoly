@@ -1,6 +1,6 @@
 import {
   loadCompilerCache,
-  loadCompilerProductsWithDigest,
+  loadCompilerProductsWithDigests,
   loadGraph,
   type PersistGraphOptions,
 } from "@0xsarwagya/ontoly-cache";
@@ -17,7 +17,8 @@ import {
 
 // 2.0.0: productsFingerprint became the sha256 of products.json, not a stableHash of the parsed products.
 // 3.0.0: 64-bit stable ids and hashes, code-unit ordering, and real sha256 source digests.
-export const COMPILER_CACHE_VERSION = "3.0.0";
+// 4.0.0: one file per product under products/, each with its sha256 in productDigests.
+export const COMPILER_CACHE_VERSION = "4.0.0";
 
 export interface CompilerCacheManifest {
   readonly version: typeof COMPILER_CACHE_VERSION;
@@ -26,8 +27,8 @@ export interface CompilerCacheManifest {
   readonly sourceFingerprint: string;
   readonly configurationFingerprint: string;
   readonly passFingerprint: string;
-  /** sha256 of products.json as written. */
-  readonly productsFingerprint: string;
+  /** sha256 of each product file as written, by product id. */
+  readonly productDigests: Readonly<Record<string, string>>;
   readonly sources: readonly SourceArtifact[];
 }
 
@@ -108,15 +109,12 @@ export async function loadCompilerBuildCache(
     }
 
     let graph: SoftwareGraph;
-    let products: Record<string, unknown> | null;
-    let productsDigest: string | undefined;
+    let loaded: Awaited<ReturnType<typeof loadCompilerProductsWithDigests>>;
     try {
-      let loaded: { readonly products: Record<string, unknown> | null; readonly digest: string | undefined };
       [graph, loaded] = await Promise.all([
         loadGraph(options),
-        loadCompilerProductsWithDigest<Record<string, unknown> | null>(options, null),
+        loadCompilerProductsWithDigests(options, Object.keys(manifest.productDigests)),
       ]);
-      ({ products, digest: productsDigest } = loaded);
     } catch (error) {
       return {
         view: createCacheView({
@@ -131,7 +129,7 @@ export async function loadCompilerBuildCache(
       };
     }
 
-    if (products === null) {
+    if (loaded === undefined) {
       return {
         view: createCacheView({
           compatible: true,
@@ -159,7 +157,7 @@ export async function loadCompilerBuildCache(
       };
     }
 
-    if (productsDigest !== manifest.productsFingerprint) {
+    if (!hasSameDigests(loaded.digests, manifest.productDigests)) {
       return {
         view: createCacheView({
           compatible: true,
@@ -175,7 +173,7 @@ export async function loadCompilerBuildCache(
 
     return {
       graph,
-      products: new Map(Object.entries(products).sort(([left], [right]) => compareCodeUnits(left, right))),
+      products: new Map(Object.entries(loaded.products).sort(([left], [right]) => compareCodeUnits(left, right))),
       view: createCacheView({
         compatible: true,
         hit: true,
@@ -203,7 +201,7 @@ export function createCompilerCacheManifest(
   context: CompilerContext,
   state: CompilerPipelineState,
   graph: SoftwareGraph,
-  productsDigest: string,
+  productDigests: Readonly<Record<string, string>>,
 ): CompilerCacheManifest {
   return {
     version: COMPILER_CACHE_VERSION,
@@ -212,7 +210,7 @@ export function createCompilerCacheManifest(
     sourceFingerprint: createSourceFingerprint(state.sources?.sources ?? []),
     configurationFingerprint: createConfigurationFingerprint(context),
     passFingerprint: createPassFingerprint(context),
-    productsFingerprint: productsDigest,
+    productDigests,
     sources: [...(state.sources?.sources ?? [])]
       .map((source) => ({ ...source }))
       .sort((left, right) => compareCodeUnits(left.path, right.path)),
@@ -280,6 +278,10 @@ function createCacheView(input: Omit<CompilerCacheView, "entries"> & {
   };
 }
 
+function hasSameDigests(read: Readonly<Record<string, string>>, committed: Readonly<Record<string, string>>): boolean {
+  return Object.entries(committed).every(([productId, digest]) => read[productId] === digest);
+}
+
 function hasInvalidation(invalidation: CompilerInvalidation): boolean {
   return invalidation.added.length > 0
     || invalidation.modified.length > 0
@@ -303,12 +305,17 @@ function isCompilerCacheManifest(value: unknown): value is CompilerCacheManifest
     && typeof value.sourceFingerprint === "string"
     && typeof value.configurationFingerprint === "string"
     && typeof value.passFingerprint === "string"
-    && typeof value.productsFingerprint === "string"
+    // An older manifest passes here so that it is reported incompatible, not missing.
+    && (value.version !== COMPILER_CACHE_VERSION || isDigestRecord(value.productDigests))
     && value.sources.every((source) =>
       isRecord(source)
       && typeof source.path === "string"
       && typeof source.kind === "string"
       && typeof source.digest === "string");
+}
+
+function isDigestRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every((digest) => typeof digest === "string");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

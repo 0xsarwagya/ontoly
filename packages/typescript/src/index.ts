@@ -627,7 +627,7 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
     );
   }
 
-  const project = normalizeProject({
+  const project = normalizeTypeScriptProject({
     version: TYPESCRIPT_SEMANTIC_MODEL_VERSION,
     root,
     compilerVersion: TYPESCRIPT_ANALYZER_VERSION,
@@ -716,11 +716,11 @@ function rememberIncrementalProgram(
 }
 
 export function serializeTypeScriptProject(project: TypeScriptProject): string {
-  return `${JSON.stringify(normalizeProject(project), null, 2)}\n`;
+  return `${JSON.stringify(normalizeTypeScriptProject(project), null, 2)}\n`;
 }
 
 export function deserializeTypeScriptProject(contents: string): TypeScriptProject {
-  return normalizeProject(JSON.parse(contents) as TypeScriptProject);
+  return normalizeTypeScriptProject(JSON.parse(contents) as TypeScriptProject);
 }
 
 export function writeTypeScriptSemanticModel(project: TypeScriptProject, path: string): void {
@@ -2933,7 +2933,8 @@ function replaceExport(context: AnalyzerContext, id: string, replacement: TypeSc
   }
 }
 
-function normalizeProject(project: TypeScriptProject): TypeScriptProject {
+/** The model in its canonical order, as written to semantic-model.json. */
+export function normalizeTypeScriptProject(project: TypeScriptProject): TypeScriptProject {
   return {
     ...project,
     files: [...project.files].sort(compareSourceFiles),

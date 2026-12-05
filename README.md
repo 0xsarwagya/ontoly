@@ -196,10 +196,6 @@ ontoly-output/
     configuration.json
     frameworks.json
     workspace.json
-  nodes/
-    by-type/
-  relationships/
-    by-type/
   communities/
     communities.json
     community-000.json
@@ -221,7 +217,6 @@ ontoly build . --output .ontoly
 .ontoly/
   SoftwareGraph.json
   diagnostics.json
-  indexes.json
   metadata.json
   statistics.json
 ```
