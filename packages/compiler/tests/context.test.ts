@@ -122,4 +122,20 @@ describe("compiler context", () => {
 
     await expect(loadOntolyConfig(root, "custom.config.mjs")).rejects.toThrow("Could not load");
   });
+
+  it("records configured test paths on the repository, sorted and unique", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ontoly-context-test-paths-"));
+    const invocation = await createCompilerInvocation({ root, mode: "dry-run" });
+    const context = await createCompilerContext({ invocation, config: { testPaths: ["qa", "e2e", "qa"] } });
+
+    expect(context.repository.testPaths).toEqual(["e2e", "qa"]);
+  });
+
+  it("leaves test paths off the repository when none are configured", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ontoly-context-no-test-paths-"));
+    const invocation = await createCompilerInvocation({ root, mode: "dry-run" });
+    const context = await createCompilerContext({ invocation, config: {} });
+
+    expect(context.repository).not.toHaveProperty("testPaths");
+  });
 });

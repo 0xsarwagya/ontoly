@@ -1,6 +1,7 @@
 import {
   compareCodeUnits,
   createDiagnosticId,
+  isTestFile,
   type JsonObject,
   type NodeType,
   type RelationshipType,
@@ -53,6 +54,7 @@ export interface SemanticCoverageReport {
   readonly graphHash: string;
   readonly generatedAt: string;
   readonly summary: SemanticCoverageSummary;
+  readonly excludedTestFileCount: number;
   readonly metrics: readonly SemanticCoverageMetric[];
   readonly diagnostics: readonly SoftwareGraphDiagnostic[];
   readonly relationshipDistribution: Record<string, number>;
@@ -80,9 +82,12 @@ interface GraphIndexes {
 }
 
 export function analyzeSemanticCoverage(
-  graph: SoftwareGraph,
+  fullGraph: SoftwareGraph,
   options: AnalyzerReportOptions = {},
 ): SemanticCoverageReport {
+  const testFileNodes = fullGraph.nodes.filter((node) => isTestFile(node.file, fullGraph.repository.testPaths));
+  const testFileNodeIds = new Set(testFileNodes.map((node) => node.id));
+  const graph = withoutNodes(fullGraph, new Set([...testFileNodeIds, ...findTestOnlyNodeIds(fullGraph, testFileNodeIds)]));
   const indexes = buildIndexes(graph);
   const metrics = [
     analyzePackages(graph, indexes),
@@ -119,6 +124,7 @@ export function analyzeSemanticCoverage(
       consistency,
       trustworthiness,
     },
+    excludedTestFileCount: new Set(testFileNodes.map((node) => node.file)).size,
     metrics,
     diagnostics,
     relationshipDistribution: countBy(graph.edges.map((edge) => edge.type)),
@@ -231,6 +237,7 @@ export function formatCoverageHuman(report: SemanticCoverageReport): string {
     `Completeness .......... ${formatPercentage(report.summary.completeness)}`,
     `Consistency ........... ${formatPercentage(report.summary.consistency)}`,
     `Trustworthiness ....... ${formatPercentage(report.summary.trustworthiness)}`,
+    `Test files left out ... ${report.excludedTestFileCount}`,
   ].join("\n");
 }
 
@@ -252,6 +259,7 @@ export function formatCoverageMarkdown(report: SemanticCoverageReport): string {
     `- Completeness: ${formatPercentage(report.summary.completeness)}`,
     `- Consistency: ${formatPercentage(report.summary.consistency)}`,
     `- Trustworthiness: ${formatPercentage(report.summary.trustworthiness)}`,
+    `- Test files left out: ${report.excludedTestFileCount}`,
   ];
 
   if (report.diagnostics.length > 0) {
@@ -517,6 +525,27 @@ function diagnostic(
       category,
       analyzer: "@0xsarwagya/ontoly-analyzers",
     },
+  };
+}
+
+// Nodes without a file, such as an environment variable, that only test code touches belong to the tests.
+function findTestOnlyNodeIds(graph: SoftwareGraph, testFileNodeIds: ReadonlySet<string>): readonly string[] {
+  const neighborIds = new Map<string, string[]>();
+  for (const edge of graph.edges) {
+    push(neighborIds, edge.from, edge.to);
+    push(neighborIds, edge.to, edge.from);
+  }
+  return graph.nodes
+    .filter((node) => !node.file && neighborIds.get(node.id)?.every((id) => testFileNodeIds.has(id)))
+    .map((node) => node.id);
+}
+
+// Edges into a removed node go too; dangling edges stay, so missing targets still count as gaps.
+function withoutNodes(graph: SoftwareGraph, removedIds: ReadonlySet<string>): SoftwareGraph {
+  return {
+    ...graph,
+    nodes: graph.nodes.filter((node) => !removedIds.has(node.id)),
+    edges: graph.edges.filter((edge) => !removedIds.has(edge.from) && !removedIds.has(edge.to)),
   };
 }
 

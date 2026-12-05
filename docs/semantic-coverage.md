@@ -30,6 +30,13 @@ The analyzer returns:
 - relationship distribution
 - confidence histogram
 
+Test files are left out: their nodes, nodes without a file that only test code
+touches (such as an environment variable only a test reads), and edges to or
+from those nodes count toward no area. A test file is one the semantic index
+treats as a test (see [Semantic Index](semantic-index.md)). The report's
+`excludedTestFileCount` says how many files were left out, and the human output
+prints it.
+
 ## CLI
 
 ```sh

@@ -108,6 +108,7 @@ import {
   findRepositoryConcept,
   findRoute as searchRoute,
   findSymbol,
+  isTestFile,
   type SearchCategory,
   type SemanticCandidate,
   type SemanticIndex,
@@ -1315,7 +1316,7 @@ async function queryCommand(cli: ParsedCli): Promise<void> {
     return;
   }
 
-  logger.write(formatQueryResult(operation, result));
+  logger.write(formatQueryResult(operation, result, graph.repository.testPaths));
 }
 
 async function doctorCommand(cli: ParsedCli): Promise<void> {
@@ -2601,7 +2602,7 @@ function createBoundedEvidencePack(
     .flatMap((edge) => [nodeById.get(edge.from), nodeById.get(edge.to)])
     .filter(isSoftwareGraphNode));
   const rankedNodes = rankBoundedEvidenceNodes(graph, uniqueEvidenceNodes([...fallbackSeeds, ...neighborNodes]), seedIds, query, semanticScores);
-  const topNodes = clusterEvidenceNodes(rankedNodes).slice(0, EVIDENCE_PACK_NODE_LIMIT);
+  const topNodes = clusterEvidenceNodes(rankedNodes, graph.repository.testPaths).slice(0, EVIDENCE_PACK_NODE_LIMIT);
   const topNodeIds = new Set(topNodes.map((node) => node.id));
   const topEdges = rankBoundedEvidenceEdges(
     uniqueEvidenceEdges([
@@ -3120,10 +3121,13 @@ function boundedEvidenceNodeScore(
   return semanticScore + seedScore + evidenceTypeWeight(node) + termScore + degreeScore + localityScore + dtoScore + featureScore - utilityPenalty;
 }
 
-function clusterEvidenceNodes(nodes: readonly SoftwareGraphNode[]): readonly SoftwareGraphNode[] {
+function clusterEvidenceNodes(
+  nodes: readonly SoftwareGraphNode[],
+  testPaths: readonly string[] | undefined,
+): readonly SoftwareGraphNode[] {
   const buckets = new Map<string, SoftwareGraphNode[]>();
   for (const node of nodes) {
-    const bucket = architectureEvidenceBucket(node);
+    const bucket = architectureEvidenceBucket(node, testPaths);
     const current = buckets.get(bucket) ?? [];
     current.push(node);
     buckets.set(bucket, current);
@@ -3429,7 +3433,7 @@ function evidenceTypeWeight(node: SoftwareGraphNode): number {
   }
 }
 
-function architectureEvidenceBucket(node: SoftwareGraphNode): string {
+function architectureEvidenceBucket(node: SoftwareGraphNode, testPaths: readonly string[] | undefined): string {
   if (node.type === "Route" || node.type === "Operation") {
     return "entrypoint";
   }
@@ -3448,7 +3452,7 @@ function architectureEvidenceBucket(node: SoftwareGraphNode): string {
   if (node.type === "Configuration" || node.type === "EnvironmentVariable") {
     return "configuration";
   }
-  if (/(^|[/.])(test|tests|spec|__tests__)([/.]|$)|\.(test|spec)\./i.test(node.file ?? "")) {
+  if (isTestFile(node.file, testPaths)) {
     return "test";
   }
   if (node.type === "Workspace" || node.type === "Application" || node.type === "Package" || node.type === "Module") {
@@ -5137,17 +5141,17 @@ function reportMermaid(query: ReturnType<typeof createQueryEngine>, target: stri
   return architectureMermaid(query);
 }
 
-function formatQueryResult(operation: string, result: JsonObject): string {
+function formatQueryResult(operation: string, result: JsonObject, testPaths: readonly string[] | undefined): string {
   if ("nodes" in result) {
-    return ((result.nodes as readonly JsonObject[]) ?? []).map((node) => `${node.type} ${node.id}`).join("\n") || "No nodes found";
+    return ((result.nodes as readonly JsonObject[]) ?? []).map((node) => formatQueryNode(node, testPaths)).join("\n") || "No nodes found";
   }
 
   if ("callers" in result) {
-    return ((result.callers as readonly JsonObject[]) ?? []).map((node) => `${node.type} ${node.id}`).join("\n") || "No callers found";
+    return ((result.callers as readonly JsonObject[]) ?? []).map((node) => formatQueryNode(node, testPaths)).join("\n") || "No callers found";
   }
 
   if ("callees" in result) {
-    return ((result.callees as readonly JsonObject[]) ?? []).map((node) => `${node.type} ${node.id}`).join("\n") || "No callees found";
+    return ((result.callees as readonly JsonObject[]) ?? []).map((node) => formatQueryNode(node, testPaths)).join("\n") || "No callees found";
   }
 
   if ("traversal" in result) {
@@ -5155,7 +5159,7 @@ function formatQueryResult(operation: string, result: JsonObject): string {
   }
 
   if ("related" in result) {
-    return ((result.related as readonly JsonObject[]) ?? []).map((node) => `${node.type} ${node.id}`).join("\n") || "No related nodes found";
+    return ((result.related as readonly JsonObject[]) ?? []).map((node) => formatQueryNode(node, testPaths)).join("\n") || "No related nodes found";
   }
 
   if ("cycles" in result) {
@@ -5163,6 +5167,11 @@ function formatQueryResult(operation: string, result: JsonObject): string {
   }
 
   return `${operation}: ${JSON.stringify(result, null, 2)}`;
+}
+
+function formatQueryNode(node: JsonObject, testPaths: readonly string[] | undefined): string {
+  const isTest = typeof node.file === "string" && isTestFile(node.file, testPaths);
+  return `${node.type} ${node.id}${isTest ? " (test)" : ""}`;
 }
 
 function titleCase(value: string): string {
@@ -6116,6 +6125,7 @@ export {
   commandHelp,
   formatCliError,
   formatLogPrefix,
+  formatQueryResult,
   parseCli,
   renderCommandHelp,
   shouldPromptForRepositoryRoot,
