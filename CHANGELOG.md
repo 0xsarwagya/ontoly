@@ -11,6 +11,9 @@ All notable Ontoly changes are tracked here.
   - Methods and attributes are found on base classes while each class has a single base, for `self.method()` too.
   - An attribute whose type is unknown, third-party or conflicting, or that is bound by tuple unpacking, still gets no edge.
   - The Python semantic model and the Python frontend cache are now `1.2.0`, so the first build after upgrading parses Python files again.
+- **TypeScript calls made inside callbacks have `CALLS` edges.** The walker stopped at every nested function, so calls in `run: async () => …`, `cache.get(key, () => …)` or `ids.map((id) => …)` were dropped. Anonymous callbacks now belong to the enclosing owner; declared functions, methods and classes still own their own calls. On a large NestJS service, called methods with no incoming call went from 255 of 2,096 (12%) to 41 (2%).
+  - Constructors, get/set accessors, property initializers and static blocks attribute their calls to the class.
+  - The TypeScript frontend cache is now `1.2.0`, so the first build after upgrading analyzes TypeScript files again.
 
 ## 1.3.6
 
