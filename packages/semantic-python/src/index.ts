@@ -3,10 +3,12 @@ import type {
   CompilerSymbol,
 } from "@0xsarwagya/ontoly-compiler";
 import {
+  addCallSiteSummaries,
   compareCodeUnits,
   createEdgeId,
   createNodeId,
   createSyntaxEvidence,
+  type CallSite,
   type EdgeEvidence,
   type JsonObject,
   type SoftwareGraphDiagnostic,
@@ -336,8 +338,17 @@ function addPythonRelationships(
     }
   }
 
+  const callSites: CallSite[] = [];
   for (const call of project.calls) {
     const targetId = resolver.callTargetId(call);
+    if (resolver.isRepositoryCall(call)) {
+      callSites.push({
+        file: call.file,
+        line: call.span.startLine,
+        callee: call.calleeName ?? call.expression,
+        isResolved: targetId !== undefined,
+      });
+    }
     if (!targetId) continue;
     addRelationship(relationships, {
       type: "CALLS",
@@ -346,6 +357,7 @@ function addPythonRelationships(
       evidence: evidence(call.span, "calls target"),
     });
   }
+  addCallSiteSummaries(symbols, new Map(project.files.map((file) => [file.file, file.id])), callSites);
 
   for (const imp of project.imports) {
     const sourceFile = fileById.get(imp.file);

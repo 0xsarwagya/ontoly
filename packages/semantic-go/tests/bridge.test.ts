@@ -183,6 +183,39 @@ func (s *Server) Start() {}
   });
 });
 
+describe("Go call sites", () => {
+  it("counts calls into repository packages that have no edge, leaving the standard library out", () => {
+    const sources: Record<string, string> = {
+      "go.mod": "module example.com/shop\n\ngo 1.22\n",
+      "cmd/main.go": [
+        "package main",
+        "",
+        "import (",
+        "\t\"fmt\"",
+        "\t\"example.com/shop/store\"",
+        ")",
+        "",
+        "func run() {}",
+        "",
+        "func main() {",
+        "\trun()",
+        "\tstore.Open()",
+        "\tfmt.Println(\"ok\")",
+        "}",
+      ].join("\n"),
+      "store/store.go": "package store\n\nfunc Open() {}\n",
+    };
+    const project = analyzeGoProject({ root: "/test", files: ["cmd/main.go", "store/store.go"], sourceProvider: (file) => sources[file] });
+    const mainScript = generateGoCompilerArtifacts({ project }).symbols.find((symbol) => symbol.file === "cmd/main.go" && symbol.kind === "Script");
+
+    expect(mainScript?.metadata?.callSites).toEqual({
+      candidates: 2,
+      resolved: 1,
+      unresolved: [{ line: 12, callee: "store.Open" }],
+    });
+  });
+});
+
 describe("Go framework detection", () => {
   it("detects Gin", () => {
     const project = analyzeSource(`

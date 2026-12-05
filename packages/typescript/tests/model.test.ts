@@ -238,6 +238,19 @@ describe("typescript call receivers", () => {
   });
 });
 
+describe("typescript call sites", () => {
+  it("counts calls into repository code on the module, leaving built-ins, globals and injected callables out", async () => {
+    const project = analyzeTypeScriptProject({ root: await createCallSiteFixture(), files: ["src/orders.ts"] });
+    const moduleSymbol = project.symbols.find((symbol) => symbol.kind === "Module" && symbol.file === "src/orders.ts");
+
+    expect(moduleSymbol?.metadata?.callSites).toEqual({
+      candidates: 3,
+      resolved: 2,
+      unresolved: [{ line: 19, callee: "this.notifier.send" }],
+    });
+  });
+});
+
 async function createFixture(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "ontoly-typescript-model-"));
   await mkdir(join(root, "src"), { recursive: true });
@@ -514,5 +527,40 @@ async function createReceiverFixture(): Promise<string> {
     "utf8",
   );
 
+  return root;
+}
+
+async function createCallSiteFixture(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "ontoly-typescript-call-sites-"));
+  await mkdir(join(root, "src"), { recursive: true });
+  await writeFile(
+    join(root, "src", "orders.ts"),
+    [
+      "export class Store {",
+      "  save(): void {}",
+      "}",
+      "",
+      "interface Notifier {",
+      "  send(): void;",
+      "}",
+      "",
+      "function audit(): void {}",
+      "",
+      "export class Orders {",
+      "  private readonly items: string[] = [];",
+      "",
+      "  constructor(private readonly store: Store, private readonly notifier: Notifier, private readonly clock: () => number) {}",
+      "",
+      "  place(): void {",
+      "    this.store.save();",
+      "    audit();",
+      "    this.notifier.send();",
+      "    this.items.push(\"order\");",
+      "    console.log(\"placed\");",
+      "    this.clock();",
+      "  }",
+      "}",
+    ].join("\n"),
+  );
   return root;
 }

@@ -19,6 +19,11 @@ interface Location {
 
 type ImportBinding = readonly [localName: string, location: Location];
 
+interface AttributeBindings {
+  readonly cls: PythonClass;
+  readonly bindings: readonly PythonInstanceAttribute[];
+}
+
 export class PythonNameResolver {
   private readonly fileIds: ReadonlyMap<string, string>;
   private readonly roots: readonly string[];
@@ -60,6 +65,16 @@ export class PythonNameResolver {
     return call.calleeName ? this.idAt(this.callableIds, this.locateDotted(call.file, call.calleeName)) : undefined;
   }
 
+  // True when the callee is reached through `self`/`cls` or named from the repository, so a missing edge is a gap.
+  isRepositoryCall(call: PythonCall): boolean {
+    if (this.callTargetId(call)) return true;
+    const [receiver = "", ...attributePath] = call.receiverName?.split(".") ?? [];
+    if (call.methodName && CLASS_RECEIVERS.has(receiver)) {
+      return this.reachesRepositoryClass(this.methodClassIds.get(call.ownerId), attributePath, call.methodName);
+    }
+    return call.calleeName !== undefined && this.namesRepositoryCallable(call.file, call.calleeName);
+  }
+
   baseClassId(cls: PythonClass, base: string): string | undefined {
     const baseId = this.idAt(this.classIds, this.locateDotted(cls.file, base));
     // `class User(User):` extends an imported User, which the local declaration shadows here.
@@ -74,20 +89,74 @@ export class PythonNameResolver {
     return undefined;
   }
 
+  // Each attribute in `self.a.b.m()` must name a repository class; the method then is not inherited from outside.
+  private reachesRepositoryClass(
+    classId: string | undefined,
+    attributePath: readonly string[],
+    methodName: string,
+  ): boolean {
+    let receiverClassId = classId;
+    for (const attribute of attributePath) {
+      if (!receiverClassId || !this.attributeNamesRepositoryClass(receiverClassId, attribute)) return false;
+      receiverClassId = this.resolveAttributeClassId(receiverClassId, attribute);
+      if (!receiverClassId) return true;
+    }
+    if (!receiverClassId) return false;
+    // `self._clock()` calls whatever the attribute holds, which is in the repository only when it names a class there.
+    if (this.attributeBindings(receiverClassId, methodName)) {
+      return this.attributeNamesRepositoryClass(receiverClassId, methodName);
+    }
+    return !this.inheritsFromOutsideRepository(receiverClassId);
+  }
+
+  // `f()`, `module.f()` or `Class.m()` whose name or qualifier is in the repository; `Class()` creates, not calls.
+  private namesRepositoryCallable(file: string, calleeName: string): boolean {
+    const target = this.locateDotted(file, calleeName);
+    if (target?.name !== undefined && this.classIds.has(locationKey(target.file, target.name))) return false;
+    const dot = calleeName.lastIndexOf(".");
+    if (dot < 0) return target?.name !== undefined;
+    const owner = this.locateDotted(file, calleeName.slice(0, dot));
+    return owner !== undefined && (owner.name === undefined || this.classIds.has(locationKey(owner.file, owner.name)));
+  }
+
   // Annotations decide an attribute's class; without one, every assigned value must name the same class.
   private resolveAttributeClassId(classId: string, attribute: string): string | undefined {
+    const assigned = this.attributeBindings(classId, attribute);
+    if (!assigned) return undefined;
+    const annotated = assigned.bindings.filter((binding) => binding.annotation !== undefined);
+    const typeExpressions = annotated.length > 0
+      ? annotated.map((binding) => binding.annotation)
+      : assigned.bindings.map((binding) => binding.valueType);
+    const candidateClassIds = new Set(typeExpressions.map((typeExpression) =>
+      typeExpression && this.resolveTypeClassId(assigned.cls.file, typeExpression)));
+    return candidateClassIds.size === 1 ? [...candidateClassIds][0] : undefined;
+  }
+
+  private attributeNamesRepositoryClass(classId: string, attribute: string): boolean {
+    const assigned = this.attributeBindings(classId, attribute);
+    if (!assigned) return false;
+    return assigned.bindings.some((binding) => [binding.annotation, binding.valueType].some((typeExpression) =>
+      typeExpression !== undefined && this.resolveTypeClassId(assigned.cls.file, typeExpression) !== undefined));
+  }
+
+  // The bindings of the nearest class in the linear ancestry that assigns the attribute.
+  private attributeBindings(classId: string, attribute: string): AttributeBindings | undefined {
     for (const cls of this.walkLinearAncestry(classId)) {
       const bindings = this.instanceAttributes.get(formatAttributeKey(cls.id, attribute));
-      if (!bindings) continue;
-      const annotated = bindings.filter((binding) => binding.annotation !== undefined);
-      const typeExpressions = annotated.length > 0
-        ? annotated.map((binding) => binding.annotation)
-        : bindings.map((binding) => binding.valueType);
-      const candidateClassIds = new Set(typeExpressions.map((typeExpression) =>
-        typeExpression && this.resolveTypeClassId(cls.file, typeExpression)));
-      return candidateClassIds.size === 1 ? [...candidateClassIds][0] : undefined;
+      if (bindings) return { cls, bindings };
     }
     return undefined;
+  }
+
+  // A base outside the repository may supply the method.
+  private inheritsFromOutsideRepository(classId: string, visited = new Set<string>()): boolean {
+    const cls = this.classesById.get(classId);
+    if (!cls || visited.has(classId)) return false;
+    visited.add(classId);
+    return cls.bases.some((base) => {
+      const baseId = this.baseClassId(cls, base);
+      return baseId === undefined || this.inheritsFromOutsideRepository(baseId, visited);
+    });
   }
 
   private resolveTypeClassId(file: string, typeExpression: string): string | undefined {

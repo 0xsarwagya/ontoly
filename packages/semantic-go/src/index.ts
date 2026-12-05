@@ -4,10 +4,12 @@ import type {
   CompilerSymbol,
 } from "@0xsarwagya/ontoly-compiler";
 import {
+  addCallSiteSummaries,
   compareCodeUnits,
   createEdgeId,
   createNodeId,
   createSyntaxEvidence,
+  type CallSite,
   type EdgeEvidence,
   type JsonObject,
   type SoftwareGraphDiagnostic,
@@ -418,8 +420,17 @@ function addGoRelationships(
     }
   }
 
+  const callSites: CallSite[] = [];
   for (const call of project.calls) {
     const targetId = resolveCallTarget(call, declarations);
+    if (isRepositoryCall(call, declarations)) {
+      callSites.push({
+        file: call.file,
+        line: call.span.startLine,
+        callee: call.calleeName ?? call.expression,
+        isResolved: targetId !== undefined,
+      });
+    }
     if (!targetId) continue;
     addRelationship(relationships, {
       type: "CALLS",
@@ -428,6 +439,7 @@ function addGoRelationships(
       evidence: evidence(call.span, "calls target"),
     });
   }
+  addCallSiteSummaries(symbols, new Map(project.files.map((file) => [file.file, file.id])), callSites);
 
   for (const c of project.constants) {
     const sourceFile = fileById.get(c.file);
@@ -470,7 +482,10 @@ interface GoDeclarationIndex {
   readonly functionIds: ReadonlyMap<string, string>;
   readonly methodIds: ReadonlyMap<string, string>;
   readonly structIds: ReadonlyMap<string, string>;
-  readonly importedPackageNames: ReadonlySet<string>;
+  readonly importedPackagePaths: ReadonlyMap<string, string>;
+  readonly declaredFunctionKeys: ReadonlySet<string>;
+  readonly declaredMethodKeys: ReadonlySet<string>;
+  readonly modulePaths: readonly string[];
 }
 
 interface MethodOwner {
@@ -488,7 +503,10 @@ function indexGoDeclarations(project: GoProject): GoDeclarationIndex {
     functionIds: uniqueIds(project.functions.map((func) => [packageKey(func.file, func.name), func.id])),
     methodIds: uniqueIds(project.methods.map((method) => [packageKey(method.file, methodName(method)), method.id])),
     structIds: uniqueIds(project.structs.map((struct) => [packageKey(struct.file, struct.name), struct.id])),
-    importedPackageNames: new Set(project.imports.map((imp) => `${imp.file}\0${importedPackageName(imp)}`)),
+    importedPackagePaths: new Map(project.imports.map((imp) => [`${imp.file}\0${importedPackageName(imp)}`, imp.path])),
+    declaredFunctionKeys: new Set(project.functions.map((func) => packageKey(func.file, func.name))),
+    declaredMethodKeys: new Set(project.methods.map((method) => packageKey(method.file, methodName(method)))),
+    modulePaths: project.modulePaths,
   };
 }
 
@@ -527,10 +545,26 @@ function methodOwner(
 // Calls into other packages (fmt.Println, pkg.Func) are left out until import paths resolve to files.
 function resolveCallTarget(call: GoCall, declarations: GoDeclarationIndex): string | undefined {
   if (call.receiverName && call.methodName) {
-    const callsImportedPackage = declarations.importedPackageNames.has(`${call.file}\0${call.receiverName}`);
+    const callsImportedPackage = declarations.importedPackagePaths.has(`${call.file}\0${call.receiverName}`);
     return callsImportedPackage ? undefined : declarations.methodIds.get(packageKey(call.file, call.methodName));
   }
   return call.calleeName ? declarations.functionIds.get(packageKey(call.file, call.calleeName)) : undefined;
+}
+
+// Counts calls that resolve, name a function or method declared in their package, or call a repository package.
+function isRepositoryCall(call: GoCall, declarations: GoDeclarationIndex): boolean {
+  if (resolveCallTarget(call, declarations)) return true;
+  if (call.receiverName && call.methodName) {
+    const importPath = declarations.importedPackagePaths.get(`${call.file}\0${call.receiverName}`);
+    return importPath === undefined
+      ? declarations.declaredMethodKeys.has(packageKey(call.file, call.methodName))
+      : declarations.modulePaths.some((modulePath) => isWithinModule(importPath, modulePath));
+  }
+  return call.calleeName !== undefined && declarations.declaredFunctionKeys.has(packageKey(call.file, call.calleeName));
+}
+
+function isWithinModule(importPath: string, modulePath: string): boolean {
+  return importPath === modulePath || importPath.startsWith(`${modulePath}/`);
 }
 
 // --- Gin framework analyzer ---
