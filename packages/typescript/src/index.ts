@@ -1665,8 +1665,7 @@ function resolveImportedBindings(
     }
 
     const bindings = record.model.namedBindings.map((binding): TypeScriptImportBinding => {
-      const targetId = targetContext?.localSymbols.get(binding.importedName)
-        ?? (targetContext && resolveExportedSymbol(targetContext, binding.importedName))
+      const targetId = (targetContext && resolveModuleMember(targetContext, binding.importedName, contextsByFile))
         ?? record.model.targetId;
       context.importedIdentifiers.set(binding.localName, targetId);
       return { ...binding, targetId };
@@ -1689,10 +1688,20 @@ function resolveReexportSources(
 }
 
 // undefined: the module does not export the name; null: ambiguous, outside the analyzed files or too deep.
+function resolveModuleMember(
+  context: AnalyzerContext,
+  name: string,
+  contextsByFile: ReadonlyMap<string, AnalyzerContext>,
+  hopsLeft = MAX_REEXPORT_HOPS,
+): string | null | undefined {
+  return context.localSymbols.get(name) ?? resolveExportedSymbol(context, name, contextsByFile, hopsLeft);
+}
+
 function resolveExportedSymbol(
   context: AnalyzerContext,
   name: string,
-  hopsLeft = MAX_REEXPORT_HOPS,
+  contextsByFile: ReadonlyMap<string, AnalyzerContext>,
+  hopsLeft: number,
 ): string | null | undefined {
   if (hopsLeft === 0) {
     return null;
@@ -1701,17 +1710,22 @@ function resolveExportedSymbol(
   const namedExport = context.exports.find((item) => item.name === name && item.exportKind !== "star");
 
   if (namedExport) {
-    return resolveNamedExport(context, namedExport, hopsLeft);
+    return resolveNamedExport(context, namedExport, contextsByFile, hopsLeft);
   }
 
-  return name === "default" ? undefined : resolveStarExports(context, name, hopsLeft);
+  return name === "default" ? undefined : resolveStarExports(context, name, contextsByFile, hopsLeft);
 }
 
-function resolveNamedExport(context: AnalyzerContext, namedExport: TypeScriptExport, hopsLeft: number): string | null {
+function resolveNamedExport(
+  context: AnalyzerContext,
+  namedExport: TypeScriptExport,
+  contextsByFile: ReadonlyMap<string, AnalyzerContext>,
+  hopsLeft: number,
+): string | null {
   const localName = namedExport.localName ?? namedExport.name;
 
   if (!namedExport.specifier) {
-    return context.localSymbols.get(localName) ?? null;
+    return context.localSymbols.get(localName) ?? resolveImportedName(context, localName, contextsByFile, hopsLeft - 1) ?? null;
   }
 
   const source = context.reexportSources.get(namedExport.id);
@@ -1720,15 +1734,40 @@ function resolveNamedExport(context: AnalyzerContext, namedExport: TypeScriptExp
     return null;
   }
 
-  return resolveExportedSymbol(source, localName, hopsLeft - 1) ?? null;
+  return resolveExportedSymbol(source, localName, contextsByFile, hopsLeft - 1) ?? null;
 }
 
-function resolveStarExports(context: AnalyzerContext, name: string, hopsLeft: number): string | null | undefined {
+function resolveImportedName(
+  context: AnalyzerContext,
+  localName: string,
+  contextsByFile: ReadonlyMap<string, AnalyzerContext>,
+  hopsLeft: number,
+): string | null | undefined {
+  for (const record of context.importRecords) {
+    const binding = record.model.namedBindings.find((candidate) => candidate.localName === localName);
+
+    if (!binding) {
+      continue;
+    }
+
+    const source = record.model.targetFile ? contextsByFile.get(record.model.targetFile) : undefined;
+    return source ? resolveModuleMember(source, binding.importedName, contextsByFile, hopsLeft) : null;
+  }
+
+  return null;
+}
+
+function resolveStarExports(
+  context: AnalyzerContext,
+  name: string,
+  contextsByFile: ReadonlyMap<string, AnalyzerContext>,
+  hopsLeft: number,
+): string | null | undefined {
   const declarationIds = context.exports
     .filter((item) => item.exportKind === "star")
     .map((item) => {
       const source = context.reexportSources.get(item.id);
-      return source ? resolveExportedSymbol(source, name, hopsLeft - 1) : null;
+      return source ? resolveExportedSymbol(source, name, contextsByFile, hopsLeft - 1) : null;
     });
 
   if (declarationIds.includes(null)) {

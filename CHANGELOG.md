@@ -27,6 +27,9 @@ All notable Ontoly changes are tracked here.
   - Constructors, get/set accessors, property initializers and static blocks attribute their calls to the class.
   - The TypeScript frontend cache is now `1.3.0`, so the first build after upgrading analyzes TypeScript files again.
 - **TypeScript calls on typed receivers have `CALLS` edges.** Only `this`/`super` chains and variables built with `new` gave a receiver its class, so `controller.ingest(body)` on a typed parameter, `ledger.close()` on a typed local or `ledger.open()` on a constructor parameter resolved to nothing. Every property-access call now resolves through the type checker, `this.run()` no longer lands on a module-level `run` of the same name, and calls inside decorator arguments belong to the decorated method or class. On the same NestJS service, called methods with no incoming call went from 41 of 2,096 to 10; the rest are interface dispatch and name collisions.
+- **TypeScript calls through barrel re-exports have `CALLS` edges.** `import { parseAuthHeader } from '../utils'` bound the name to the barrel's module whenever `utils/index.ts` only re-exported it, so the call landed on the barrel instead of the function. Named imports now follow `export { x } from`, `export *` and `import { x } …; export { x }` to the declaring function, method or class, up to 8 hops. On the same NestJS service, 64,134 of 64,238 call sites resolve with the first two forms and the third resolves 15 more; the bare calls left go to a missing file or a `const` alias.
+  - A name that two `export *` sources declare, a chain that leaves the analyzed files (such as `export * from 'pkg'`) or one longer than 8 hops still binds to the barrel's module.
+  - The TypeScript frontend cache is now `1.5.0`, so the first build after upgrading analyzes TypeScript files again.
 
 ## 1.3.6
 

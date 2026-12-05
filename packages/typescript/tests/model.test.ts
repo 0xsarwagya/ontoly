@@ -251,6 +251,40 @@ describe("typescript call receivers", () => {
   });
 });
 
+describe("typescript barrel re-exports", () => {
+  let project: TypeScriptProject;
+
+  beforeAll(async () => {
+    project = analyzeTypeScriptProject({
+      root: await createBarrelFixture(),
+      files: ["src/auth.ts", "src/format.ts", "src/other.ts", "src/utils/index.ts", "src/lib.ts", "src/mixed.ts", "src/facade.ts", "src/app.ts"],
+    });
+  });
+
+  const findCallTarget = (expression: string) =>
+    project.calls.find((call) => call.ownerId === "fn:src/app.ts:handle" && call.expression === expression)?.targetId;
+
+  it("resolves a call through a named re-export to the declaration", () => {
+    expect(findCallTarget("displayName")).toBe("fn:src/format.ts:formatName");
+  });
+
+  it("resolves a call through export * to the declaration", () => {
+    expect(findCallTarget("parseAuthHeader")).toBe("fn:src/auth.ts:parseAuthHeader");
+  });
+
+  it("follows a two-hop re-export chain", () => {
+    expect(findCallTarget("parseViaLib")).toBe("fn:src/auth.ts:parseAuthHeader");
+  });
+
+  it("follows an imported name that a module exports again", () => {
+    expect(findCallTarget("formatName")).toBe("fn:src/format.ts:formatName");
+  });
+
+  it("keeps an ambiguous export * name on the barrel module", () => {
+    expect(findCallTarget("shared")).toBe("mod:src/mixed.ts");
+  });
+});
+
 async function createFixture(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "ontoly-typescript-model-"));
   await mkdir(join(root, "src"), { recursive: true });
@@ -561,6 +595,40 @@ async function createReceiverFixture(): Promise<string> {
     ].join("\n"),
     "utf8",
   );
+
+  return root;
+}
+
+async function createBarrelFixture(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "ontoly-typescript-barrels-"));
+  await mkdir(join(root, "src", "utils"), { recursive: true });
+  const files: Record<string, readonly string[]> = {
+    "auth.ts": ["export function parseAuthHeader(header: string): string { return header; }"],
+    "format.ts": ["export function formatName(name: string): string { return name; }", "export function shared(): void {}"],
+    "other.ts": ["export function shared(): void {}"],
+    "utils/index.ts": ["export * from \"../auth\";", "export { formatName as displayName } from \"../format\";"],
+    "lib.ts": ["export * from \"./utils\";"],
+    "mixed.ts": ["export * from \"./format\";", "export * from \"./other\";"],
+    "facade.ts": ["import { formatName } from \"./format\";", "export { formatName };"],
+    "app.ts": [
+      "import { displayName, parseAuthHeader } from \"./utils\";",
+      "import { parseAuthHeader as parseViaLib } from \"./lib\";",
+      "import { shared } from \"./mixed\";",
+      "import { formatName } from \"./facade\";",
+      "",
+      "export function handle(header: string): void {",
+      "  displayName(header);",
+      "  parseAuthHeader(header);",
+      "  parseViaLib(header);",
+      "  shared();",
+      "  formatName(header);",
+      "}",
+    ],
+  };
+
+  for (const [file, lines] of Object.entries(files)) {
+    await writeFile(join(root, "src", file), [...lines, ""].join("\n"), "utf8");
+  }
 
   return root;
 }
