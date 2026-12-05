@@ -19,6 +19,7 @@ import {
   loadCurrentSemanticIndex,
   loadGraph,
   loadOrCreateSemanticIndex,
+  type GraphArtifactPaths,
 } from "@0xsarwagya/ontoly-cache";
 import {
   capabilityResultToJson,
@@ -1363,20 +1364,23 @@ async function exportCommand(cli: ParsedCli): Promise<void> {
 }
 
 async function mcpCommand(cli: ParsedCli): Promise<void> {
-  const { graph } = await loadGraphForReading(cli);
   const root = rootFromCli(cli);
   const directory = await artifactDirectoryForCli(cli, root);
-  const history = await loadHistoryArtifactNearGraph(cli, root);
-  const runtime = createMcpRuntime(graph, { history });
+  const graphPaths = getGraphArtifactPaths({ root: resolve(root), directory });
+  // Read before the graph, so a rebuild that lands while it loads still counts as a change.
+  const graphModifiedMs = await graphFileModifiedTime(graphPaths);
+  const { graph } = await loadGraphForReading(cli);
 
   if (flagBoolean(cli, "list")) {
-    logger.write(JSON.stringify(runtime.capabilities, null, 2));
+    logger.write(JSON.stringify(createMcpRuntime(graph).capabilities, null, 2));
     return;
   }
 
-  // Searches and capabilities ask for the graph's semantic index on every request. Loading the persisted one
-  // makes them all reuse it; if it can't be loaded, the first request builds it once.
-  await loadOrCreateSemanticIndex({ root: resolve(root), directory }, graph).catch(() => undefined);
+  const runtimeForGraphOnDisk = followGraphFile(
+    graphPaths,
+    { runtime: await createMcpRuntimeForGraph(cli, root, directory, graph), graphModifiedMs },
+    async () => createMcpRuntimeForGraph(cli, root, directory, await loadGraph({ root, directory })),
+  );
 
   process.stderr.write("info    Ontoly MCP runtime started. Send one JSON request per line.\n");
 
@@ -1384,10 +1388,50 @@ async function mcpCommand(cli: ParsedCli): Promise<void> {
     if (line.trim()) {
       // Checked per request: sources change while the server runs, and the graph file's mtime does not show it.
       const freshness = checkGraphFreshness(root, directory);
-      const response = executeMcpRequestLine(runtime, line);
+      const response = executeMcpRequestLine(await runtimeForGraphOnDisk(), line);
       process.stdout.write(`${JSON.stringify(withGraphFreshness(response, await freshness))}\n`);
     }
   }
+}
+
+async function createMcpRuntimeForGraph(
+  cli: ParsedCli,
+  root: string,
+  directory: string,
+  graph: SoftwareGraph,
+): Promise<McpRuntime> {
+  // Searches and capabilities ask for the graph's semantic index on every request. Loading the persisted one
+  // makes them all reuse it; if it can't be loaded, the first request builds it once.
+  await loadOrCreateSemanticIndex({ root: resolve(root), directory }, graph).catch(() => undefined);
+  return createMcpRuntime(graph, { history: await loadHistoryArtifactNearGraph(cli, root) });
+}
+
+/**
+ * The runtime for the graph on disk, reloaded when `ontoly build` rewrites the graph file under the running server.
+ * A graph that does not load yet, such as one still being written, keeps the last runtime until the next request.
+ */
+function followGraphFile(
+  graphPaths: GraphArtifactPaths,
+  loaded: { readonly runtime: McpRuntime; readonly graphModifiedMs: number | undefined },
+  loadRuntime: () => Promise<McpRuntime>,
+): () => Promise<McpRuntime> {
+  let { runtime, graphModifiedMs } = loaded;
+  return async () => {
+    const modifiedMs = await graphFileModifiedTime(graphPaths);
+    if (modifiedMs !== graphModifiedMs) {
+      const reloaded = await loadRuntime().catch(() => undefined);
+      if (reloaded) {
+        runtime = reloaded;
+        graphModifiedMs = modifiedMs;
+      }
+    }
+    return runtime;
+  };
+}
+
+async function graphFileModifiedTime(paths: GraphArtifactPaths): Promise<number | undefined> {
+  const stats = await stat(paths.graph).catch(() => stat(paths.legacyGraph)).catch(() => undefined);
+  return stats?.mtimeMs;
 }
 
 function executeMcpRequestLine(runtime: McpRuntime, line: string): unknown {
