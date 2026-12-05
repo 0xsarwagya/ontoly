@@ -413,6 +413,10 @@ const DEFINITION_KINDS = new Set<NodeType>(["Module", "Class", "Interface", "Typ
 
 const FRAMEWORK_PACKAGE_PATTERN = /@nestjs\/|@medplum\/|next\/dist|react\/|typescript\/lib|@types\/|@babel\/|@typescript-eslint\/|tslib|rxjs|zone\.js/i;
 
+// One identifier, or a dotted name such as `Class.method`: entries with that exact name rank first.
+const IDENTIFIER_QUERY = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+const EXACT_NAME_RANK = { caseSensitive: 0, caseInsensitive: 1, none: 2 } as const;
+
 // The index is a pure function of the graph, and graphs are never mutated. Without this, the build, every
 // capability engine and every MCP search rebuilt it from scratch: about 20 s on a 28,000-node graph.
 const semanticIndexByGraph = new WeakMap<SoftwareGraph, SemanticIndex>();
@@ -893,7 +897,10 @@ function rankCandidates(
   intent: NormalizedIntent,
   options: SearchOptions & { readonly category: SearchCategory },
 ): readonly SemanticCandidate[] {
-  const candidateIds = candidateIdsFor(index, intent);
+  const isIdentifierQuery = IDENTIFIER_QUERY.test(intent.raw);
+  const candidateIds = isIdentifierQuery
+    ? uniqueStrings([...candidateIdsFor(index, intent), ...entryIdsNamed(index, intent.raw)])
+    : candidateIdsFor(index, intent);
   const entryById = entriesById(index);
   const kinds = options.kinds?.length ? new Set(options.kinds) : categoryTypeSet(options.category);
   const candidates = candidateIds
@@ -903,10 +910,61 @@ function rankCandidates(
     .filter((entry) => !kinds || kinds.has(entry.kind))
     .filter((entry) => !options.packageScope || entry.package === options.packageScope || entry.filePath?.startsWith(options.packageScope))
     .map((entry) => scoreEntry(entry, intent, options.category))
-    .filter((candidate) => candidate.score > 0)
+    .filter((candidate) => candidate.score > 0 || hasExactName(candidate.entry, intent.raw))
     .sort(compareCandidates);
+  const ranked = isIdentifierQuery ? exactNamesFirst(candidates, intent.raw) : candidates;
 
-  return calibrateCandidateConfidences(candidates, intent, options.category).slice(0, options.limit ?? 20);
+  return calibrateCandidateConfidences(ranked, intent, options.category).slice(0, options.limit ?? 20);
+}
+
+// Stable, so score order holds within each rank.
+function exactNamesFirst(candidates: readonly SemanticCandidate[], identifier: string): readonly SemanticCandidate[] {
+  return candidates
+    .map((candidate) => ({ candidate, rank: exactNameRank(candidate.entry, identifier) }))
+    .sort((left, right) => left.rank - right.rank)
+    .map(({ candidate }) => candidate);
+}
+
+function exactNameRank(entry: SemanticIndexEntry, identifier: string): number {
+  const names = entryNames(entry);
+  if (names.includes(identifier)) {
+    return EXACT_NAME_RANK.caseSensitive;
+  }
+  const lowerCaseIdentifier = identifier.toLowerCase();
+  return names.some((name) => name.toLowerCase() === lowerCaseIdentifier) ? EXACT_NAME_RANK.caseInsensitive : EXACT_NAME_RANK.none;
+}
+
+export function hasExactName(entry: SemanticIndexEntry, query: string): boolean {
+  return IDENTIFIER_QUERY.test(query) && exactNameRank(entry, query) !== EXACT_NAME_RANK.none;
+}
+
+// The names the query package resolves exactly: the qualified name, and a member's bare name.
+function entryNames(entry: SemanticIndexEntry): readonly string[] {
+  return entry.kind === "Method" || entry.kind === "Field"
+    ? [entry.displayName, entry.displayName.slice(entry.displayName.lastIndexOf(".") + 1)]
+    : [entry.displayName];
+}
+
+// The inverted index caps its buckets and skips stop words, so it can miss an exact name.
+function entryIdsNamed(index: SemanticIndex, identifier: string): readonly string[] {
+  let idsByName = entryIdsByLowerCaseNameByIndex.get(index);
+  if (!idsByName) {
+    const collected = new Map<string, string[]>();
+    for (const entry of index.entries) {
+      for (const name of entryNames(entry)) {
+        const key = name.toLowerCase();
+        const ids = collected.get(key);
+        if (ids) {
+          ids.push(entry.stableId);
+        } else {
+          collected.set(key, [entry.stableId]);
+        }
+      }
+    }
+    idsByName = collected;
+    entryIdsByLowerCaseNameByIndex.set(index, idsByName);
+  }
+  return idsByName.get(identifier.toLowerCase()) ?? [];
 }
 
 function candidateIdsFor(index: SemanticIndex, intent: NormalizedIntent): readonly string[] {
@@ -950,6 +1008,7 @@ function candidateIdsFor(index: SemanticIndex, intent: NormalizedIntent): readon
 // Per-index lookups that every query needed and rebuilt from all entries.
 const entryByIdByIndex = new WeakMap<SemanticIndex, ReadonlyMap<string, SemanticIndexEntry>>();
 const entriesInIdOrderByIndex = new WeakMap<SemanticIndex, readonly SemanticIndexEntry[]>();
+const entryIdsByLowerCaseNameByIndex = new WeakMap<SemanticIndex, ReadonlyMap<string, readonly string[]>>();
 
 function entriesById(index: SemanticIndex): ReadonlyMap<string, SemanticIndexEntry> {
   let byId = entryByIdByIndex.get(index);
@@ -1197,7 +1256,8 @@ function calibratedConfidenceCap(
   },
 ): number {
   let capped = Math.max(0, Math.min(1, confidence));
-  const isExact = candidate.reasons.some((reason) => reason.factor === "exact-symbol" || reason.factor === "exact-normalized-name");
+  const isExact = candidate.reasons.some((reason) => reason.factor === "exact-symbol" || reason.factor === "exact-normalized-name") ||
+    hasExactName(candidate.entry, context.intent.raw);
   const scoreGap = context.topScore - context.secondScore;
 
   if (isExternalOrFrameworkEntry(candidate.entry)) {

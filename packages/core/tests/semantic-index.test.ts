@@ -148,6 +148,43 @@ describe("semantic index", () => {
     });
   });
 
+  it("ranks a method's exact bare name above higher-scoring fuzzy matches", () => {
+    const result = resolveIntent(createSemanticIndex(exactNameGraph()), "createProjectWithTenant");
+
+    expect(result.candidates[0]?.displayName).toBe("SignalsTenantService.createProjectWithTenant");
+  });
+
+  it("ranks a case-insensitive exact name above fuzzy matches", () => {
+    const result = resolveIntent(createSemanticIndex(exactNameGraph()), "createprojectwithtenant");
+
+    expect(result.candidates[0]?.displayName).toBe("SignalsTenantService.createProjectWithTenant");
+  });
+
+  it("ranks a case-sensitive exact name above a case-insensitive one", () => {
+    const result = resolveIntent(createSemanticIndex(exactNameGraph()), "fetchUser");
+
+    expect(result.candidates[0]?.kind).toBe("Function");
+  });
+
+  it("ranks the method named by a dotted Class.method query first", () => {
+    const result = findFeature(createSemanticIndex(exactNameGraph()), "SignalsTenantService.createProjectWithTenant");
+
+    expect(result.candidates[0]?.displayName).toBe("SignalsTenantService.createProjectWithTenant");
+  });
+
+  it("finds an exact name the inverted index skips as a stop word", () => {
+    const result = resolveIntent(createSemanticIndex(exactNameGraph()), "of");
+
+    expect(result.candidates[0]?.displayName).toBe("of");
+  });
+
+  it("keeps natural-language queries in score order", () => {
+    const scores = resolveIntent(createSemanticIndex(exactNameGraph()), "create project with tenant").candidates
+      .map((candidate) => candidate.score);
+
+    expect(scores).toEqual([...scores].sort((left, right) => right - left));
+  });
+
   it("bounds metadata-derived aliases and documentation", () => {
     const index = createSemanticIndex(metadataHeavyGraph());
     const entry = index.entries.find((item) => item.displayName === "SleepDurationThresholdService");
@@ -396,6 +433,31 @@ function cappedDefinitionGraph(): SoftwareGraph {
     nodes: [...noise, target],
     edges: [],
     fileCount: noise.length + 1,
+  });
+}
+
+function exactNameGraph(): SoftwareGraph {
+  const tenantService = node("Class", "SignalsTenantService", "src/signals/tenant/signalsTenant.service.ts");
+  const createProjectWithTenant = node("Method", "SignalsTenantService.createProjectWithTenant", "src/signals/tenant/signalsTenant.service.ts");
+  const createProject = node("Function", "createProject", "src/project/create-project.ts");
+  const projectService = node("Service", "ProjectService", "src/project/project.service.ts");
+  const fetchUser = node("Function", "fetchUser", "src/user/fetch-user.ts");
+  const fetchUserDto = node("Class", "FetchUser", "src/user/fetch-user.dto.ts");
+  const of = node("Function", "of", "src/common/of.ts");
+  const callers = Array.from({ length: 6 }, (_, index) =>
+    node("Function", `createTenantProject${index}`, `src/tenant/create-tenant-project-${index}.ts`),
+  );
+  const nodes = [tenantService, createProjectWithTenant, createProject, projectService, fetchUser, fetchUserDto, of, ...callers];
+  return createSoftwareGraph({
+    repository: { root: "/repo", name: "tenants", packageName: "tenants" },
+    nodes,
+    edges: [
+      edge("CONTAINS", tenantService, createProjectWithTenant),
+      edge("CALLS", createProjectWithTenant, createProject),
+      edge("CONTAINS", projectService, createProject),
+      ...callers.flatMap((caller) => [edge("CALLS", caller, createProject), edge("CALLS", caller, fetchUser)]),
+    ],
+    fileCount: nodes.length,
   });
 }
 

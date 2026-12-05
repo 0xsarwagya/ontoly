@@ -361,6 +361,10 @@ Supported categories:
 `search`, `find`, and `locate` return matched concepts, ranked candidate
 symbols, confidence, evidence, and a recommended capability.
 
+When the query is one identifier or a dotted name such as `AuthService.login`,
+entries with exactly that name come first: case-sensitive matches, then
+case-insensitive ones. A method's bare name counts, as in `ontoly query`.
+
 `ontoly query` supports:
 
 - `find`

@@ -314,6 +314,13 @@ describe("semantic capability engine", () => {
     ]));
   });
 
+  it("puts the node named exactly like an identifier query first in an evidence pack", () => {
+    const result = createCapabilityEngine(graph()).execute("EvidencePack", { query: "login" });
+    const pack = result.statistics.evidencePack as { readonly topNodes: readonly { readonly id: string }[] };
+
+    expect(pack.topNodes[0]?.id).toBe("method:AuthService.login");
+  });
+
   it("keeps evidence packs bounded on large noisy graphs", () => {
     const result = createCapabilityEngine(largeEvidenceGraph()).execute("EvidencePack", {
       query: SLEEP_DURATION_THRESHOLDS_QUERY,
