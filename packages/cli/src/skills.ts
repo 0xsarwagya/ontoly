@@ -800,7 +800,7 @@ function emptyAgentEvaluation(): SkillAgentEvaluationReport {
 }
 
 // Semver precedence for x.y.z[-prerelease]: numeric core first, then a release outranks its prereleases.
-function compareVersions(left: string, right: string): number {
+export function compareVersions(left: string, right: string): number {
   const [leftCore = "", ...leftPre] = left.split("-");
   const [rightCore = "", ...rightPre] = right.split("-");
   const leftParts = leftCore.split(".").map(Number);

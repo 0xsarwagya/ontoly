@@ -327,6 +327,8 @@ export interface DoctorCheck {
   readonly name: string;
   readonly ok: boolean;
   readonly message: string;
+  /** A failed warning check is reported but does not fail doctor. */
+  readonly severity?: "warning" | undefined;
 }
 
 export interface SourceLanguage {

@@ -1,7 +1,9 @@
 import {
+  CALL_SITES_METADATA_KEY,
   compareCodeUnits,
   createDiagnosticId,
   isTestFile,
+  type CallSiteSummary,
   type JsonObject,
   type NodeType,
   type RelationshipType,
@@ -19,6 +21,9 @@ export const SEMANTIC_COVERAGE_CATEGORIES = [
   "controllers",
   "routes",
   "dependencyInjection",
+  "callsTypeScript",
+  "callsPython",
+  "callsGo",
   "configuration",
   "workspace",
   "openapi",
@@ -73,6 +78,25 @@ export interface SemanticEntityReport {
   readonly diagnostics: readonly SoftwareGraphDiagnostic[];
 }
 
+interface CallMetricLanguage {
+  readonly id: Extract<SemanticCoverageCategory, `calls${string}`>;
+  readonly label: string;
+  readonly languages: readonly string[];
+}
+
+interface FileCallSites {
+  readonly file: string;
+  readonly summary: CallSiteSummary;
+}
+
+const CALL_METRIC_LANGUAGES: readonly CallMetricLanguage[] = [
+  { id: "callsTypeScript", label: "Calls: TS/JS", languages: ["typescript", "javascript"] },
+  { id: "callsPython", label: "Calls: Python", languages: ["python"] },
+  { id: "callsGo", label: "Calls: Go", languages: ["go"] },
+];
+
+const MAX_LISTED_UNRESOLVED_CALLS = 20;
+
 interface GraphIndexes {
   readonly nodesById: ReadonlyMap<string, SoftwareGraphNode>;
   readonly nodesByType: ReadonlyMap<NodeType, readonly SoftwareGraphNode[]>;
@@ -95,6 +119,7 @@ export function analyzeSemanticCoverage(
     analyzeControllers(graph, indexes),
     analyzeRoutes(graph, indexes),
     analyzeDependencyInjection(graph, indexes),
+    ...CALL_METRIC_LANGUAGES.map((language) => analyzeCalls(graph, language)),
     analyzeConfiguration(graph, indexes),
     analyzeWorkspace(graph, indexes),
     analyzeOpenApi(graph, indexes),
@@ -414,6 +439,40 @@ function analyzeDependencyInjection(_graph: SoftwareGraph, indexes: GraphIndexes
       : [],
     metadata: { invalidTargets: invalidTargets.length },
   });
+}
+
+function analyzeCalls(graph: SoftwareGraph, language: CallMetricLanguage): SemanticCoverageMetric {
+  const files = graph.nodes.flatMap((node): FileCallSites[] => {
+    const summary = readCallSiteSummary(node.metadata);
+    const isInLanguage = language.languages.includes(String(node.metadata?.language));
+    return summary && isInLanguage ? [{ file: node.file ?? node.name, summary }] : [];
+  });
+  const unresolved = files
+    .flatMap(({ file, summary }) => summary.unresolved.map((site) => ({ file, ...site })))
+    .sort((left, right) =>
+      compareCodeUnits(left.file, right.file) || left.line - right.line || compareCodeUnits(left.callee, right.callee));
+
+  return metric({
+    id: language.id,
+    label: language.label,
+    total: files.reduce((total, { summary }) => total + summary.candidates, 0),
+    covered: files.reduce((covered, { summary }) => covered + summary.resolved, 0),
+    missingEntities: unresolved
+      .slice(0, MAX_LISTED_UNRESOLVED_CALLS)
+      .map((site) => `${site.file}:${site.line} ${site.callee}`),
+    recommendations: unresolved.length > 0
+      ? ["Call sites without a CALLS edge are invisible to callers, impact and trace; see missingEntities."]
+      : [],
+    metadata: { unresolved: unresolved.length },
+  });
+}
+
+function readCallSiteSummary(metadata: JsonObject | undefined): CallSiteSummary | undefined {
+  const summary = metadata?.[CALL_SITES_METADATA_KEY] as Partial<CallSiteSummary> | undefined;
+  const isSummary = typeof summary?.candidates === "number"
+    && typeof summary.resolved === "number"
+    && Array.isArray(summary.unresolved);
+  return isSummary ? summary as CallSiteSummary : undefined;
 }
 
 function analyzeConfiguration(_graph: SoftwareGraph, indexes: GraphIndexes): SemanticCoverageMetric {

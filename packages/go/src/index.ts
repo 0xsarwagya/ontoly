@@ -1,15 +1,16 @@
 import { readFileSync } from "node:fs";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join, posix, relative } from "node:path";
 import Parser from "tree-sitter";
 import Go from "tree-sitter-go";
 import {
+  compareCodeUnits,
   createNodeId,
   normalizePath,
   stableHash,
   type SourceSpan,
 } from "@0xsarwagya/ontoly-core";
 
-export const GO_SEMANTIC_MODEL_VERSION = "1.0.0";
+export const GO_SEMANTIC_MODEL_VERSION = "1.1.0";
 export const GO_ANALYZER_NAME = "go";
 export const GO_ANALYZER_VERSION = "0.1.0";
 
@@ -23,6 +24,7 @@ export interface GoProject {
   readonly version: string;
   readonly root: string;
   readonly files: readonly GoSourceFile[];
+  readonly modulePaths: readonly string[];
   readonly packages: readonly GoPackageDecl[];
   readonly structs: readonly GoStruct[];
   readonly interfaces: readonly GoInterface[];
@@ -233,21 +235,14 @@ export function analyzeGoProject(input: AnalyzeGoProjectInput): GoProject {
     const absoluteFile = isAbsolute(filePath) ? filePath : join(input.root, filePath);
     const file = normalizePath(relative(input.root, absoluteFile));
 
-    let source: string | undefined;
-    if (input.sourceProvider) {
-      source = input.sourceProvider(absoluteFile) ?? input.sourceProvider(filePath);
-    }
+    const source = readSource(input, filePath);
     if (source === undefined) {
-      try {
-        source = readFileSync(absoluteFile, "utf-8");
-      } catch {
-        diagnostics.push({
-          code: "go-read-error",
-          message: `Failed to read file: ${file}`,
-          file,
-        });
-        continue;
-      }
+      diagnostics.push({
+        code: "go-read-error",
+        message: `Failed to read file: ${file}`,
+        file,
+      });
+      continue;
     }
 
     const tree = parser.parse(source);
@@ -298,6 +293,7 @@ export function analyzeGoProject(input: AnalyzeGoProjectInput): GoProject {
     version: GO_SEMANTIC_MODEL_VERSION,
     root: input.root,
     files: sourceFiles,
+    modulePaths: readModulePaths(input, sourceFiles),
     packages,
     structs,
     interfaces,
@@ -311,6 +307,38 @@ export function analyzeGoProject(input: AnalyzeGoProjectInput): GoProject {
     diagnostics,
     metadata: { fileCount: sourceFiles.length, parseErrors },
   };
+}
+
+function readSource(input: AnalyzeGoProjectInput, filePath: string): string | undefined {
+  const absoluteFile = isAbsolute(filePath) ? filePath : join(input.root, filePath);
+  const provided = input.sourceProvider?.(absoluteFile) ?? input.sourceProvider?.(filePath);
+  if (provided !== undefined) return provided;
+  try {
+    return readFileSync(absoluteFile, "utf-8");
+  } catch {
+    return undefined;
+  }
+}
+
+// Module paths of the go.mod files above the analyzed files; imports under them are repository packages.
+function readModulePaths(input: AnalyzeGoProjectInput, files: readonly GoSourceFile[]): readonly string[] {
+  const directories = new Set(files.flatMap((file) => listAncestorDirectories(file.file)));
+  const modulePaths = [...directories].flatMap((directory) => {
+    const goMod = readSource(input, posix.join(directory, "go.mod"));
+    const modulePath = goMod === undefined ? undefined : /^\s*module\s+"?([^"\s]+)"?/m.exec(goMod)?.[1];
+    return modulePath ? [modulePath] : [];
+  });
+  return [...new Set(modulePaths)].sort(compareCodeUnits);
+}
+
+function listAncestorDirectories(file: string): readonly string[] {
+  const directories: string[] = [];
+  let directory = posix.dirname(file);
+  while (directory !== ".") {
+    directories.push(directory);
+    directory = posix.dirname(directory);
+  }
+  return [...directories, "."];
 }
 
 function nodeSpan(file: string, node: SyntaxNode): SourceSpan {
