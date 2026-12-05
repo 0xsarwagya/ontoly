@@ -492,8 +492,8 @@ Recommendations include next commands such as `ontoly build .` and
 Doctor also counts the source files in each language and grades how much of the
 repository Ontoly can analyze. A missing `package.json` fails only when there are
 JavaScript or TypeScript sources and no `package.json`, `tsconfig.json` or
-`jsconfig.json` in the repository. The exit code is 1 when any check fails; the
-support grade does not change it.
+`jsconfig.json` in the repository. The exit code is 1 when any check fails,
+except checks with `"severity": "warning"`; the support grade does not change it.
 
 ```json
 {
@@ -519,3 +519,20 @@ support grade does not change it.
   - Unsupported languages: always `null`.
 - `support` is `supported` when every counted file is in a supported language,
   `partial` when only some are, and `none` when none are.
+
+Two warning checks compare your installation with the running CLI. They never
+change the exit code.
+
+- `ontoly installs` lists every `ontoly` on `PATH` with its version, read from
+  the installed package (a shim is asked with `--version`). It fails when any
+  version differs from the running CLI, and the recommendation gives the
+  command that aligns each install, such as
+  `~/.nvm/versions/node/v24.16.0/bin/npm i -g @0xsarwagya/ontoly-cli@1.3.6`.
+- `ontoly skills` appears when a user-level skills directory exists
+  (`~/.claude/skills`, `~/.agents/skills` or `~/.codex/skills`). It runs the
+  same validation as `ontoly skills validate --global` and fails when a skill
+  needs a newer CLI (`ontoly.min.version`) or has any other issue.
+
+```json
+{ "name": "ontoly installs", "ok": false, "message": "~/.nvm/versions/node/v24.16.0/bin/ontoly 1.3.5, /opt/homebrew/bin/ontoly 1.3.6; this CLI is 1.3.6.", "severity": "warning" }
+```
