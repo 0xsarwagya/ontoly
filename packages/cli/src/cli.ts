@@ -125,6 +125,7 @@ import {
   validateOntolySkills,
   type SkillValidationReport,
 } from "./skills";
+import { checkInstallDrift } from "./install-drift";
 import { createOntolyOutputBundle, type OntolyOutputBundle } from "./output";
 
 interface ParsedCli {
@@ -1321,9 +1322,17 @@ async function queryCommand(cli: ParsedCli): Promise<void> {
 async function doctorCommand(cli: ParsedCli): Promise<void> {
   const root = rootFromCli(cli);
   const { SOURCE_LANGUAGES } = await import("./languages");
-  const { checks, languages, support } = await doctorRepository(root, SOURCE_LANGUAGES);
-  const recommendations = doctorRecommendations(checks, support);
-  const ok = checks.every((check) => check.ok);
+  const [repositoryReport, driftFindings] = await Promise.all([
+    doctorRepository(root, SOURCE_LANGUAGES),
+    checkInstallDrift(cliVersion(), process.env.PATH ?? ""),
+  ]);
+  const { languages, support } = repositoryReport;
+  const checks = [...repositoryReport.checks, ...driftFindings.map((finding) => finding.check)];
+  const recommendations = [
+    ...doctorRecommendations(repositoryReport.checks, support),
+    ...driftFindings.flatMap((finding) => (finding.recommendation === null ? [] : [finding.recommendation])),
+  ];
+  const ok = isDoctorPassing(checks);
 
   if (flagBoolean(cli, "json")) {
     logger.write(JSON.stringify({ checks, recommendations, languages, support }, null, 2));
@@ -5350,6 +5359,10 @@ function formatLanguageInventory(entry: LanguageInventory): string {
   return `${entry.language}: ${entry.files} files, ${supportLabel}${manifest}`;
 }
 
+function isDoctorPassing(checks: readonly DoctorCheck[]): boolean {
+  return checks.every((check) => check.ok || check.severity === "warning");
+}
+
 function doctorRecommendations(checks: readonly DoctorCheck[], support: LanguageSupport): readonly string[] {
   const recommendations: string[] = [];
   const byName = new Map(checks.map((check) => [check.name, check]));
@@ -6116,6 +6129,7 @@ export {
   commandHelp,
   formatCliError,
   formatLogPrefix,
+  isDoctorPassing,
   parseCli,
   renderCommandHelp,
   shouldPromptForRepositoryRoot,
