@@ -14,7 +14,6 @@ After `ontoly build`, artifacts are written to `.ontoly/`:
 SoftwareGraph.json
 graph.json
 diagnostics.json
-indexes.json
 metadata.json
 statistics.json
 cache.json

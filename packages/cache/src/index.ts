@@ -1,4 +1,5 @@
-import { copyFile, link, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { copyFile, link, mkdir, open, readdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import type { SoftwareGraph } from "@0xsarwagya/ontoly-core";
@@ -19,10 +20,10 @@ export interface GraphArtifactPaths {
   readonly legacyGraph: string;
   readonly diagnostics: string;
   readonly metadata: string;
-  readonly indexes: string;
   readonly semanticIndex: string;
   readonly statistics: string;
   readonly cache: string;
+  /** Directory holding one file per compiler product. */
   readonly products: string;
 }
 
@@ -66,11 +67,10 @@ export function getGraphArtifactPaths(options: PersistGraphOptions): GraphArtifa
     legacyGraph: join(directory, "graph.json"),
     diagnostics: join(directory, "diagnostics.json"),
     metadata: join(directory, "metadata.json"),
-    indexes: join(directory, "indexes.json"),
     semanticIndex: join(directory, "index.json"),
     statistics: join(directory, "statistics.json"),
     cache: join(directory, "cache.json"),
-    products: join(directory, "products.json"),
+    products: join(directory, "products"),
   };
 }
 
@@ -83,10 +83,9 @@ export async function persistGraph(
   await mkdir(paths.directory, { recursive: true });
 
   await Promise.all([
-    writeJsonFile(paths.graph, graph).then(() => writeGraphAlias(paths.graph, paths.legacyGraph)),
+    writeJsonAtomic(paths.graph, graph).then(() => writeGraphAlias(paths.graph, paths.legacyGraph)),
     writeJsonFile(paths.diagnostics, graph.diagnostics),
     writeJson(paths.metadata, graph.metadata),
-    writeJsonFile(paths.indexes, graph.indexes),
     writeJsonFile(paths.semanticIndex, encodeSemanticIndex(semanticIndex)),
     writeJson(paths.statistics, createGraphStatistics(graph)),
   ]);
@@ -170,60 +169,63 @@ export async function persistCompilerCache(
   return paths;
 }
 
-/** Atomically commits the graph and manifest used by incremental compiler builds. */
-/**
- * Commits the graph and products, then the manifest that `manifest` builds from the products file's sha256. The
- * manifest is the commit marker, so it becomes visible last.
- */
+/** Commits the graph and one file per product, then the manifest built from their sha256s, which commits them. */
 export async function persistCompilerSnapshot(
   graph: SoftwareGraph,
   options: PersistGraphOptions,
-  manifest: (productsDigest: string) => unknown,
-  products: unknown = {},
+  manifest: (productDigests: Readonly<Record<string, string>>) => unknown,
+  products: Readonly<Record<string, unknown>> = {},
 ): Promise<GraphArtifactPaths> {
   const paths = getGraphArtifactPaths(options);
-  await mkdir(paths.directory, { recursive: true });
-  const productsDigest = createHash("sha256");
-  await Promise.all([
+  await mkdir(paths.products, { recursive: true });
+  const [, ...digests] = await Promise.all([
     writeJsonAtomic(paths.graph, graph),
-    writeJsonAtomic(paths.products, products, productsDigest),
+    ...Object.entries(products).map(async ([productId, product]) => {
+      const digest = createHash("sha256");
+      await writeJsonAtomic(getCompilerProductPath(options, productId), product, digest);
+      return [productId, digest.digest("hex")] as const;
+    }),
   ]);
-  await writeJsonAtomic(paths.cache, manifest(productsDigest.digest("hex")));
+  await writeJsonAtomic(paths.cache, manifest(Object.fromEntries(digests)));
+  await removeStaleProducts(paths, Object.keys(products).map(createProductFileName));
   return paths;
 }
 
-/**
- * The products and the sha256 of the file they were read from, which persistCompilerSnapshot recorded in the
- * manifest: checking it costs one pass over bytes already read, not a second serialization. No digest when the
- * file is missing and `fallback` is returned.
- */
-export async function loadCompilerProductsWithDigest<T>(
-  options: PersistGraphOptions,
-  fallback: T,
-): Promise<{ readonly products: T; readonly digest: string | undefined }> {
-  const paths = getGraphArtifactPaths(options);
-  let contents: string;
-  try {
-    contents = await readFile(paths.products, "utf8");
-  } catch (error) {
-    if (isMissingFileError(error)) {
-      return { products: fallback, digest: undefined };
-    }
-    throw error;
-  }
-  return { products: JSON.parse(contents) as T, digest: createHash("sha256").update(contents).digest("hex") };
+export function getCompilerProductPath(options: PersistGraphOptions, productId: string): string {
+  return join(getGraphArtifactPaths(options).products, createProductFileName(productId));
 }
 
-export async function loadCompilerProducts<T>(
+function createProductFileName(productId: string): string {
+  return `${encodeURIComponent(productId)}.json`;
+}
+
+async function removeStaleProducts(paths: GraphArtifactPaths, currentFiles: readonly string[]): Promise<void> {
+  const current = new Set(currentFiles);
+  const files = await readdir(paths.products);
+  await Promise.all([
+    // The single products file of compiler cache 3.0.0.
+    rm(join(paths.directory, "products.json"), { force: true }),
+    ...files.filter((file) => file.endsWith(".json") && !current.has(file)).map((file) => rm(join(paths.products, file), { force: true })),
+  ]);
+}
+
+/** The listed products with the sha256 of each file as read; undefined when one is missing. */
+export async function loadCompilerProductsWithDigests(
   options: PersistGraphOptions,
-  fallback: T,
-): Promise<T> {
-  const paths = getGraphArtifactPaths(options);
+  productIds: readonly string[],
+): Promise<{ readonly products: Record<string, unknown>; readonly digests: Record<string, string> } | undefined> {
   try {
-    return JSON.parse(await readFile(paths.products, "utf8")) as T;
+    const loaded = await Promise.all(productIds.map(async (productId) => {
+      const contents = await readFile(getCompilerProductPath(options, productId), "utf8");
+      return { productId, product: JSON.parse(contents) as unknown, digest: createHash("sha256").update(contents).digest("hex") };
+    }));
+    return {
+      products: Object.fromEntries(loaded.map(({ productId, product }) => [productId, product])),
+      digests: Object.fromEntries(loaded.map(({ productId, digest }) => [productId, digest])),
+    };
   } catch (error) {
     if (isMissingFileError(error)) {
-      return fallback;
+      return undefined;
     }
     throw error;
   }
@@ -269,21 +271,33 @@ const STREAM_DEPTH = 2;
 export async function writeJsonFile(path: string, value: unknown, digest?: Hash): Promise<void> {
   const handle = await open(path, "w");
   try {
-    let buffer = "";
-    for (const chunk of jsonChunks(value, 0)) {
-      buffer += chunk;
-      if (buffer.length >= WRITE_BUFFER_CHARS) {
-        await handle.write(buffer);
-        digest?.update(buffer);
-        buffer = "";
-      }
+    for (const buffer of bufferedJsonChunks(value)) {
+      await handle.write(buffer);
+      digest?.update(buffer);
     }
-    buffer += "\n";
-    await handle.write(buffer);
-    digest?.update(buffer);
   } finally {
     await handle.close();
   }
+}
+
+function* bufferedJsonChunks(value: unknown): Generator<string> {
+  let buffer = "";
+  for (const chunk of jsonChunks(value, 0)) {
+    buffer += chunk;
+    if (buffer.length >= WRITE_BUFFER_CHARS) {
+      yield buffer;
+      buffer = "";
+    }
+  }
+  yield `${buffer}\n`;
+}
+
+function digestJson(value: unknown): string {
+  const digest = createHash("sha256");
+  for (const buffer of bufferedJsonChunks(value)) {
+    digest.update(buffer);
+  }
+  return digest.digest("hex");
 }
 
 function* jsonChunks(value: unknown, depth: number): Generator<string> {
@@ -332,8 +346,47 @@ export async function writeGraphAlias(graphPath: string, aliasPath: string): Pro
   await link(graphPath, aliasPath).catch(() => copyFile(graphPath, aliasPath));
 }
 
+/** Writes `value` atomically as compact JSON, or hard-links `sharedPath` when that file already holds those bytes. */
+export async function writeSharedJsonFile(path: string, value: unknown, sharedPath?: string): Promise<void> {
+  const isLinked = sharedPath !== undefined && (await linkIfSameJson(path, value, sharedPath));
+  if (!isLinked) {
+    await writeJsonAtomic(path, value);
+  }
+}
+
+async function linkIfSameJson(path: string, value: unknown, sharedPath: string): Promise<boolean> {
+  const sharedDigest = await digestFile(sharedPath).catch(() => undefined);
+  if (sharedDigest === undefined || sharedDigest !== digestJson(value)) return false;
+  const linkPath = createTemporaryPath(path);
+  try {
+    await link(sharedPath, linkPath);
+    await rename(linkPath, path);
+    // Dated like a fresh write, so readers choosing the newest graph still pick this one.
+    const now = new Date();
+    await utimes(path, now, now);
+    return true;
+  } catch {
+    // Where links are unsupported, the caller writes a copy.
+    return false;
+  } finally {
+    await rm(linkPath, { force: true });
+  }
+}
+
+async function digestFile(path: string): Promise<string> {
+  const digest = createHash("sha256");
+  for await (const chunk of createReadStream(path, { highWaterMark: WRITE_BUFFER_CHARS })) {
+    digest.update(chunk as Buffer);
+  }
+  return digest.digest("hex");
+}
+
+function createTemporaryPath(path: string): string {
+  return `${path}.${process.pid}.${randomUUID()}.tmp`;
+}
+
 async function writeJsonAtomic(path: string, value: unknown, digest?: Hash): Promise<void> {
-  const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  const temporaryPath = createTemporaryPath(path);
   try {
     await writeJsonFile(temporaryPath, value, digest);
     await rename(temporaryPath, path);

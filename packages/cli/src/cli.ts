@@ -15,6 +15,7 @@ import {
 } from "@0xsarwagya/ontoly-analyzers";
 import {
   findGraphArtifactDirectory,
+  getCompilerProductPath,
   getGraphArtifactPaths,
   loadCurrentSemanticIndex,
   loadGraph,
@@ -461,6 +462,7 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
   const repository = await prepareRepository(cli);
   const outputDir = outputDirectoryForRepository(repository, flagString(cli, "output", "ontoly-output"));
   const writeCompilerArtifacts = !isOntolyOutputDirectory(outputDir);
+  const isCompilerCacheEnabled = repository.source.kind === "local" && !flagBoolean(cli, "no-cache");
   let bundle: OntolyOutputBundle | undefined;
 
   try {
@@ -469,8 +471,8 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
       outputDir,
       write: repository.source.kind === "local" ? writeCompilerArtifacts : false,
       mode: flagBoolean(cli, "no-cache") ? "clean" : "incremental",
-      cache: repository.source.kind === "local" && !flagBoolean(cli, "no-cache"),
-      cacheDir: join(repository.outputRoot, ".ontoly", "cache", "compiler"),
+      cache: isCompilerCacheEnabled,
+      cacheDir: compilerCacheDirectory(repository),
       workers: cli.flags.has("workers") ? flagNumber(cli, "workers", 1) : undefined,
       onProgress: createBuildProgressListener(cli),
       passes: await compilerPasses(),
@@ -532,6 +534,7 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
         sourceSnapshot,
         cli,
         source: repository.source,
+        sharedFiles: findSharedBundleFiles(repository, isCompilerCacheEnabled),
       });
     }
 
@@ -595,6 +598,7 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
 async function outputCommand(cli: ParsedCli): Promise<void> {
   const repository = await prepareRepository(cli);
   const outputDir = outputDirectoryForRepository(repository, flagString(cli, "output", "ontoly-output"));
+  const isCompilerCacheEnabled = repository.source.kind === "local" && !flagBoolean(cli, "no-cache");
 
   try {
     const result = await buildSoftwareGraphWithArtifacts({
@@ -602,8 +606,8 @@ async function outputCommand(cli: ParsedCli): Promise<void> {
       outputDir,
       write: false,
       mode: flagBoolean(cli, "no-cache") ? "clean" : "incremental",
-      cache: repository.source.kind === "local" && !flagBoolean(cli, "no-cache"),
-      cacheDir: join(repository.outputRoot, ".ontoly", "cache", "compiler"),
+      cache: isCompilerCacheEnabled,
+      cacheDir: compilerCacheDirectory(repository),
       workers: cli.flags.has("workers") ? flagNumber(cli, "workers", 1) : undefined,
       onProgress: createBuildProgressListener(cli),
       passes: await compilerPasses(),
@@ -628,6 +632,7 @@ async function outputCommand(cli: ParsedCli): Promise<void> {
       sourceSnapshot: repository.source.kind === "local" ? result.sourceSnapshot : undefined,
       cli,
       source: repository.source,
+      sharedFiles: findSharedBundleFiles(repository, isCompilerCacheEnabled),
     });
 
     if (flagBoolean(cli, "json")) {
@@ -2470,10 +2475,10 @@ async function createCapabilityEngineForCli(cli: ParsedCli, graph: SoftwareGraph
 async function writeSemanticModelArtifact(rootInput: string, outputDir: string): Promise<TypeScriptProject> {
   const root = resolve(rootInput);
   const directory = join(root, outputDir);
-  const { analyzeTypeScriptProject, serializeTypeScriptProject } = await typeScriptSemantics();
+  const { analyzeTypeScriptProject, normalizeTypeScriptProject } = await typeScriptSemantics();
   const project = analyzeTypeScriptProject({ root });
   await mkdir(directory, { recursive: true });
-  await writeFile(semanticModelPath(root, outputDir), serializeTypeScriptProject(project), "utf8");
+  await writeFile(semanticModelPath(root, outputDir), `${JSON.stringify(normalizeTypeScriptProject(project))}\n`, "utf8");
   return project;
 }
 
@@ -2548,6 +2553,29 @@ function shouldWriteOutputBundle(cli: ParsedCli, outputDir: string): boolean {
   return flagBoolean(cli, "bundle") || isOntolyOutputDirectory(outputDir);
 }
 
+const TYPESCRIPT_SEMANTIC_MODEL_PRODUCT = "typescript-semantic-model";
+
+function compilerCacheDirectory(repository: PreparedRepository): string {
+  return join(repository.outputRoot, ".ontoly", "cache", "compiler");
+}
+
+interface SharedBundleFiles {
+  readonly graph?: string | undefined;
+  readonly semanticModel?: string | undefined;
+}
+
+/** The compiler cache's copies of bundle files, which the bundle links to when the bytes match. */
+function findSharedBundleFiles(repository: PreparedRepository, isCompilerCacheEnabled: boolean): SharedBundleFiles {
+  if (!isCompilerCacheEnabled) {
+    return {};
+  }
+  const cache = { root: repository.outputRoot, directory: compilerCacheDirectory(repository) };
+  return {
+    graph: getGraphArtifactPaths(cache).graph,
+    semanticModel: getCompilerProductPath(cache, TYPESCRIPT_SEMANTIC_MODEL_PRODUCT),
+  };
+}
+
 function isOntolyOutputDirectory(path: string): boolean {
   return path.replace(/\\/g, "/").split("/").pop() === "ontoly-output";
 }
@@ -2558,6 +2586,7 @@ async function writeOutputBundle(input: {
   readonly graph: SoftwareGraph;
   readonly semanticModel?: TypeScriptProject | undefined;
   readonly sourceSnapshot?: SourceSnapshot | undefined;
+  readonly sharedFiles: SharedBundleFiles;
   readonly cli: ParsedCli;
   readonly source: RepositorySource;
 }): Promise<OntolyOutputBundle> {
@@ -2567,6 +2596,8 @@ async function writeOutputBundle(input: {
     graph: input.graph,
     semanticModel: flagBoolean(input.cli, "no-semantic") ? undefined : input.semanticModel,
     sourceSnapshot: input.sourceSnapshot,
+    sharedGraphPath: input.sharedFiles.graph,
+    sharedSemanticModelPath: input.sharedFiles.semanticModel,
     source: sourceSummary(input.source) as { readonly kind: "local" | "remote"; readonly remote?: string | undefined },
     includeHtml: !flagBoolean(input.cli, "no-html"),
     maxHtmlNodes: flagNumber(input.cli, "max-nodes", 2500),
@@ -2578,7 +2609,7 @@ function semanticModelFromCompilerProducts(
   products: ReadonlyMap<string, unknown>,
   source: RepositorySource,
 ): TypeScriptProject | undefined {
-  const product = products.get("typescript-semantic-model");
+  const product = products.get(TYPESCRIPT_SEMANTIC_MODEL_PRODUCT);
   if (!isTypeScriptProject(product)) {
     return undefined;
   }
