@@ -158,6 +158,20 @@ describe("incremental compiler cache", () => {
     expect((await buildSoftwareGraphWithArtifacts(options)).cache).toMatchObject({ hit: true, reason: "hit" });
   });
 
+  it("reports a compiler cache 3.0.0 manifest as incompatible", async () => {
+    const root = await createFixture();
+    const cacheDir = join(root, ".ontoly", "cache", "compiler");
+    const options = { root, cacheDir, cache: true, mode: "incremental" as const, write: false, passes: [fixturePass("1.0.0")] };
+    await buildSoftwareGraphWithArtifacts(options);
+    const manifestPath = join(cacheDir, "cache.json");
+    const { productDigests: _productDigests, ...manifest } = JSON.parse(await readFile(manifestPath, "utf8")) as Record<string, unknown>;
+    await writeFile(manifestPath, JSON.stringify({ ...manifest, version: "3.0.0", productsFingerprint: "0" }), "utf8");
+
+    const rebuilt = await buildSoftwareGraphWithArtifacts(options);
+
+    expect(rebuilt.cache.reason).toBe("incompatible");
+  });
+
   it("removes the single products.json of compiler cache 3.0.0", async () => {
     const root = await createFixture();
     const cacheDir = join(root, ".ontoly", "cache", "compiler");

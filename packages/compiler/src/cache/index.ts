@@ -305,13 +305,17 @@ function isCompilerCacheManifest(value: unknown): value is CompilerCacheManifest
     && typeof value.sourceFingerprint === "string"
     && typeof value.configurationFingerprint === "string"
     && typeof value.passFingerprint === "string"
-    && isRecord(value.productDigests)
-    && Object.values(value.productDigests).every((digest) => typeof digest === "string")
+    // An older manifest passes here so that it is reported incompatible, not missing.
+    && (value.version !== COMPILER_CACHE_VERSION || isDigestRecord(value.productDigests))
     && value.sources.every((source) =>
       isRecord(source)
       && typeof source.path === "string"
       && typeof source.kind === "string"
       && typeof source.digest === "string");
+}
+
+function isDigestRecord(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every((digest) => typeof digest === "string");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
