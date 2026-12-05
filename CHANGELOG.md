@@ -29,6 +29,13 @@ All notable Ontoly changes are tracked here.
   - The TypeScript frontend cache is now `1.3.0`, so the first build after upgrading analyzes TypeScript files again.
 - **TypeScript calls on typed receivers have `CALLS` edges.** Only `this`/`super` chains and variables built with `new` gave a receiver its class, so `controller.ingest(body)` on a typed parameter, `ledger.close()` on a typed local or `ledger.open()` on a constructor parameter resolved to nothing. Every property-access call now resolves through the type checker, `this.run()` no longer lands on a module-level `run` of the same name, and calls inside decorator arguments belong to the decorated method or class. On the same NestJS service, called methods with no incoming call went from 41 of 2,096 to 10; the rest are interface dispatch and name collisions.
 
+### Changed
+
+- **Build artifacts take half the disk.** A build kept the graph several times over: `SoftwareGraph.json` in `ontoly-output`, the same file in the compiler cache, `indexes.json` (already inside the graph), node and relationship files split by type, full node and edge records in every report, and `nodes/all.json` and `relationships/all.json` left behind by 1.x builds. The TypeScript semantic model was stored twice too: indented in `semantic-model.json` and again in the cache's `products.json`. On a 5,248-file NestJS service, `ontoly-output` and `.ontoly` together went from 999 MiB to 456 MiB; query output is unchanged, `ontoly search` took 1.47 s against 1.45 s, MCP requests took as long as before, and a warm build is no slower because it reads the shared files instead of rewriting them.
+  - `SoftwareGraph.json` and `semantic-model.json` are hard links to the compiler cache's copies when the bytes match (a copy where links are unsupported). Both are written atomically, and `semantic-model.json` is compact JSON, as `ontoly analyze` now writes it too.
+  - The bundle no longer writes `indexes.json`, `nodes/by-type/` or `relationships/by-type/`; reports list `nodeIds` and `edgeIds` (and `frameworkIds`, `packageIds` and the like) instead of records, which are in `SoftwareGraph.json`. Each build deletes files that the previous `manifest.json` listed and that it no longer writes, plus the 1.x `all.json` files, and nothing else. `manifest.json` is now `3.0.0`. `--output .ontoly` no longer writes `indexes.json`.
+  - The compiler cache keeps one file per product under `products/`, with each file's sha256 in `productDigests`. It is now `4.0.0`, so the first build after upgrading rebuilds it, reports the old cache as incompatible and removes `products.json`. `loadCompilerProductsWithDigests` and `getCompilerProductPath` replace `loadCompilerProducts` and `loadCompilerProductsWithDigest`.
+
 ## 1.3.6
 
 ### Fixed
