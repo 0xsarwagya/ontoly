@@ -5886,7 +5886,7 @@ function renderCommandHelp(help: CommandHelp): string {
 function printHelp(): void {
   logger.write(`Ontoly
 
-TypeScript-native software intelligence. Ontoly builds deterministic Software Graphs.
+Software intelligence for JavaScript, TypeScript, Python, and Go. Ontoly builds deterministic Software Graphs.
 
 Usage:
   ontoly --version
