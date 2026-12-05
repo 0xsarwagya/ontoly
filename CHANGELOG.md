@@ -6,6 +6,7 @@ All notable Ontoly changes are tracked here.
 
 ### Added
 
+- **`--json` output names the Ontoly version and schema that produced it.** No output carried a version, so a consumer could not tell when a shape changed. Every object printed with `--json` or `--format json`, and every `ontoly mcp` response, now adds `ontolyVersion` (the CLI version) and `schemaVersion` (`1.0.0`). Additive changes keep the schema's major version; breaking changes bump it. No existing field moved or changed. `ontoly skills validate --global --json` and `ontoly mcp --list` print arrays and stay unversioned. See "JSON Output" in `docs/cli.md`.
 - **`ontoly coverage` measures call resolution per language.** It reported 94% trustworthy on a large NestJS service while 12% of its called methods had no incoming call, because no metric looked at call sites. `Calls: TS/JS`, `Calls: Python` and `Calls: Go` now count the call sites whose callee is in the repository and how many have a `CALLS` edge; they use the same pass/warn/fail thresholds as the other areas and feed the summary. `missingEntities` lists up to 20 unresolved sites as `file:line callee`, and `metadata.unresolved` gives the full count. On that service, 57,259 of 57,517 TypeScript call sites resolve; most of the 258 misses call through a barrel re-export or an object-literal method. On a 72-file Python SDK, 1,278 of 1,280 resolve.
   - A call site counts when its callee is rooted at `this`/`super` or `self`/`cls`, or is named from a declaration or import in the repository; in Go, a function or method of the same package, or a package under the `go.mod` module path. Built-ins, globals, third-party packages, callables passed in through a property, parameter or attribute, and constructor calls are left out.
   - Frontends store each file's counts on its node under `metadata.callSites`, which search and the semantic index skip. Go calls into other repository packages still get no edge, so they count as unresolved.
@@ -19,6 +20,7 @@ All notable Ontoly changes are tracked here.
 
 ### Fixed
 
+- **`ontoly semantics inspect <query>` reads the query, not a root.** Without `--root`, the query was taken as the repository root, so the documented `ontoly semantics inspect "sleep duration thresholds" --json` failed with ONTOLY5302. `inspect` now reads its root from `--root` or the current directory; `build` and `validate` still take the root as their argument.
 - **Python calls through instance attributes have `CALLS` edges.** `self._endpoint.request()` resolved to nothing, even when `__init__` declared `endpoint: TokenEndpoint`. An attribute's class now comes from its annotation (`self.x: T = ...` or a class-level `x: T`); without one, every assignment must name the same class, through an annotated parameter (`self.x = param`) or a constructor call (`self.x = T(...)`). On a 72-file SDK, 217 more calls resolve, and methods called through `self.<field>` with no incoming call went from 13 of 18 to 1, a call on a built-in `set`.
   - `Optional[T]`, `T | None`, `Union[T, None]`, string annotations and generic arguments name `T`, and chains such as `self.config.http.get()` resolve link by link.
   - Methods and attributes are found on base classes while each class has a single base, for `self.method()` too.
@@ -28,6 +30,9 @@ All notable Ontoly changes are tracked here.
   - Constructors, get/set accessors, property initializers and static blocks attribute their calls to the class.
   - The TypeScript frontend cache is now `1.3.0`, so the first build after upgrading analyzes TypeScript files again.
 - **TypeScript calls on typed receivers have `CALLS` edges.** Only `this`/`super` chains and variables built with `new` gave a receiver its class, so `controller.ingest(body)` on a typed parameter, `ledger.close()` on a typed local or `ledger.open()` on a constructor parameter resolved to nothing. Every property-access call now resolves through the type checker, `this.run()` no longer lands on a module-level `run` of the same name, and calls inside decorator arguments belong to the decorated method or class. On the same NestJS service, called methods with no incoming call went from 41 of 2,096 to 10; the rest are interface dispatch and name collisions.
+- **TypeScript calls through barrel re-exports have `CALLS` edges.** `import { parseAuthHeader } from '../utils'` bound the name to the barrel's module whenever `utils/index.ts` only re-exported it, so the call landed on the barrel instead of the function. Named imports now follow `export { x } from`, `export *` and `import { x } …; export { x }` to the declaring function, method or class, up to 8 hops. On the same NestJS service, 64,134 of 64,238 call sites resolve with the first two forms and the third resolves 15 more; the bare calls left go to a missing file or a `const` alias.
+  - A name that two `export *` sources declare, a chain that leaves the analyzed files (such as `export * from 'pkg'`) or one longer than 8 hops still binds to the barrel's module.
+  - The TypeScript frontend cache is now `1.5.0`, so the first build after upgrading analyzes TypeScript files again.
 
 ### Changed
 

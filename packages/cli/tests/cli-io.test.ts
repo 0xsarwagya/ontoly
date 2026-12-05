@@ -26,6 +26,15 @@ describe.skipIf(!existsSync(cli))("CLI input handling", () => {
     expect(JSON.parse(String(result.stdout)).query).toBe("helper");
   });
 
+  it("reads the semantics inspect query from the first argument, not as the root", () => {
+    const cwd = repositoryWithOneFunction();
+    spawnSync(process.execPath, [cli, "semantics", "build", "."], { cwd, encoding: "utf8" });
+
+    const result = spawnSync(process.execPath, [cli, "semantics", "inspect", "helper", "--json"], { cwd, encoding: "utf8" });
+
+    expect(JSON.parse(String(result.stdout)).query).toBe("helper");
+  });
+
   it("reports a graph built before its sources changed as stale", () => {
     const cwd = repositoryWithOneFunction();
     spawnSync(process.execPath, [cli, "build", "."], { cwd, encoding: "utf8" });
