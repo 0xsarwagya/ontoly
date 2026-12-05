@@ -23,6 +23,7 @@ function makeProject(overrides: Partial<PythonProject> = {}): PythonProject {
     decorators: [],
     calls: [],
     assignments: [],
+    instanceAttributes: [],
     diagnostics: [],
     metadata: { fileCount: 1, parseErrors: 0 },
     ...overrides,
@@ -280,6 +281,7 @@ describe("generatePythonCompilerArtifacts", () => {
       decorators: [],
       calls: [],
       assignments: [],
+      instanceAttributes: [],
       diagnostics: [],
     });
     expect(result.symbols).toHaveLength(0);

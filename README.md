@@ -5,8 +5,8 @@
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 
-Ontoly is a JavaScript- and TypeScript-native software intelligence engine that
-turns source code into a deterministic Software Graph.
+Ontoly is a software intelligence engine for JavaScript, TypeScript, Python, and
+Go that turns source code into a deterministic Software Graph.
 
 Developer tools should not have to rediscover the same repository structure over
 and over. Ontoly builds one shared semantic representation that agents, MCP
@@ -26,6 +26,8 @@ The public contract is frozen, and the repository includes:
 - a Software Graph specification
 - a deterministic compiler pipeline
 - a JavaScript and TypeScript semantic frontend powered by the TypeScript Compiler API
+- Python and Go semantic frontends powered by tree-sitter
+- an experimental OpenAPI frontend
 - a query engine
 - MCP capabilities
 - deterministic Enhancers for artifact generation
@@ -492,8 +494,14 @@ suite, not marketing claims.
 | `@0xsarwagya/ontoly-core` | Software Graph schema, stable IDs, indexes, graph helpers, and Semantic Index APIs. |
 | `@0xsarwagya/ontoly-compiler` | Repository discovery, graph build pipeline, validation, and watch mode. |
 | `@0xsarwagya/ontoly-parser-typescript` | JavaScript and TypeScript frontend and relationship extraction. |
-| `@0xsarwagya/ontoly-parser-openapi` | OpenAPI frontend for Software Graph facts. |
+| `@0xsarwagya/ontoly-parser-python` | Python frontend and relationship extraction. |
+| `@0xsarwagya/ontoly-parser-go` | Go frontend and relationship extraction. |
+| `@0xsarwagya/ontoly-parser-openapi` | Experimental OpenAPI frontend for Software Graph facts. |
 | `@0xsarwagya/ontoly-typescript` | Pure TypeScript semantic model analyzer. |
+| `@0xsarwagya/ontoly-python` | Pure Python semantic model analyzer, powered by tree-sitter. |
+| `@0xsarwagya/ontoly-go` | Pure Go semantic model analyzer, powered by tree-sitter. |
+| `@0xsarwagya/ontoly-semantic-python` | Python semantic bridge and framework analyzers. |
+| `@0xsarwagya/ontoly-semantic-go` | Go semantic bridge and framework analyzers. |
 | `@0xsarwagya/ontoly-semantic` | Semantic generator and framework analyzer registry. |
 | `@0xsarwagya/ontoly-analyzers` | Semantic coverage and graph quality analyzers. |
 | `@0xsarwagya/ontoly-query` | Deterministic Software Graph query engine. |
@@ -615,7 +623,8 @@ pnpm release:gates
 
 ## Known Limitations
 
-- JavaScript and TypeScript are supported through one deterministic ECMAScript frontend.
+- JavaScript, TypeScript, Python, and Go are supported by first-class deterministic frontends; OpenAPI is experimental.
+- Cross-language relationships are not modelled; each language frontend produces its own subgraph.
 - Some framework analyzers are intentionally partial.
 - Binary graph formats are not implemented.
 - Hosted SaaS, vector search, and LLM reasoning are non-goals.

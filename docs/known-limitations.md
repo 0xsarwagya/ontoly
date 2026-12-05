@@ -1,18 +1,18 @@
 # Known Limitations
 
-Ontoly v1.3.0 is intentionally conservative. Deterministic graph facts beat
+Ontoly is intentionally conservative. Deterministic graph facts beat
 speculative ones. This page enumerates what Ontoly does not do so you know
 where the graph ends.
 
 ## Language support
 
-- **JavaScript / TypeScript, Python, and Go** are supported by first-class
+- **JavaScript, TypeScript, Python, and Go** are supported by first-class
   frontends. Every frontend produces the same node kinds, relationship kinds,
   stable IDs, and query behavior.
 - **OpenAPI** ships as an experimental parser (`@0xsarwagya/ontoly-parser-openapi`)
   that emits schema-driven facts.
 - **Prisma, Drizzle, tRPC, GraphQL SDL, and SQL** — Prisma and Drizzle ship
-  in v1.3.0 as JS/TS analyzers. GraphQL SDL parsing and SQL schema parsing
+  as JS/TS analyzers. GraphQL SDL parsing and SQL schema parsing
   remain roadmap work.
 - Runtime-generated module names, computed CommonJS exports, dynamically
   constructed import specifiers, and metaprogrammed decorators are not
