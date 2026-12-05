@@ -1,4 +1,5 @@
-import { copyFile, link, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { copyFile, link, mkdir, open, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import type { SoftwareGraph } from "@0xsarwagya/ontoly-core";
@@ -19,7 +20,6 @@ export interface GraphArtifactPaths {
   readonly legacyGraph: string;
   readonly diagnostics: string;
   readonly metadata: string;
-  readonly indexes: string;
   readonly semanticIndex: string;
   readonly statistics: string;
   readonly cache: string;
@@ -66,7 +66,6 @@ export function getGraphArtifactPaths(options: PersistGraphOptions): GraphArtifa
     legacyGraph: join(directory, "graph.json"),
     diagnostics: join(directory, "diagnostics.json"),
     metadata: join(directory, "metadata.json"),
-    indexes: join(directory, "indexes.json"),
     semanticIndex: join(directory, "index.json"),
     statistics: join(directory, "statistics.json"),
     cache: join(directory, "cache.json"),
@@ -83,10 +82,9 @@ export async function persistGraph(
   await mkdir(paths.directory, { recursive: true });
 
   await Promise.all([
-    writeJsonFile(paths.graph, graph).then(() => writeGraphAlias(paths.graph, paths.legacyGraph)),
+    writeGraphFile(paths.graph, graph).then(() => writeGraphAlias(paths.graph, paths.legacyGraph)),
     writeJsonFile(paths.diagnostics, graph.diagnostics),
     writeJson(paths.metadata, graph.metadata),
-    writeJsonFile(paths.indexes, graph.indexes),
     writeJsonFile(paths.semanticIndex, encodeSemanticIndex(semanticIndex)),
     writeJson(paths.statistics, createGraphStatistics(graph)),
   ]);
@@ -332,8 +330,56 @@ export async function writeGraphAlias(graphPath: string, aliasPath: string): Pro
   await link(graphPath, aliasPath).catch(() => copyFile(graphPath, aliasPath));
 }
 
+/** Writes the graph atomically, as a hard link to `sharedGraphPath` when that file holds the same bytes. */
+export async function writeGraphFile(path: string, graph: SoftwareGraph, sharedGraphPath?: string): Promise<void> {
+  const temporaryPath = createTemporaryPath(path);
+  try {
+    const digest = createHash("sha256");
+    await writeJsonFile(temporaryPath, graph, digest);
+    if (sharedGraphPath !== undefined) {
+      await replaceWithLinkIfIdentical(temporaryPath, sharedGraphPath, digest.digest("hex"));
+    }
+    await rename(temporaryPath, path);
+  } finally {
+    await rm(temporaryPath, { force: true });
+  }
+}
+
+async function replaceWithLinkIfIdentical(path: string, sharedPath: string, digest: string): Promise<void> {
+  if (!(await hasSameBytes(sharedPath, path, digest))) return;
+  const linkPath = createTemporaryPath(path);
+  try {
+    await link(sharedPath, linkPath);
+    await rename(linkPath, path);
+    // Dated like a fresh write, so readers choosing the newest graph still pick this one.
+    const now = new Date();
+    await utimes(path, now, now);
+  } catch {
+    // Where links are unsupported the written copy stays.
+  } finally {
+    await rm(linkPath, { force: true });
+  }
+}
+
+async function hasSameBytes(candidatePath: string, writtenPath: string, writtenDigest: string): Promise<boolean> {
+  const [candidate, written] = await Promise.all([stat(candidatePath).catch(() => undefined), stat(writtenPath)]);
+  return candidate?.size === written.size && (await digestFile(candidatePath)) === writtenDigest;
+}
+
+async function digestFile(path: string): Promise<string> {
+  const digest = createHash("sha256");
+  for await (const chunk of createReadStream(path, { highWaterMark: WRITE_BUFFER_CHARS })) {
+    digest.update(chunk as Buffer);
+  }
+  return digest.digest("hex");
+}
+
+function createTemporaryPath(path: string): string {
+  return `${path}.${process.pid}.${randomUUID()}.tmp`;
+}
+
 async function writeJsonAtomic(path: string, value: unknown, digest?: Hash): Promise<void> {
-  const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  const temporaryPath = createTemporaryPath(path);
   try {
     await writeJsonFile(temporaryPath, value, digest);
     await rename(temporaryPath, path);

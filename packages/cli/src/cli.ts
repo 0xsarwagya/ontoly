@@ -467,7 +467,7 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
       write: repository.source.kind === "local" ? writeCompilerArtifacts : false,
       mode: flagBoolean(cli, "no-cache") ? "clean" : "incremental",
       cache: repository.source.kind === "local" && !flagBoolean(cli, "no-cache"),
-      cacheDir: join(repository.outputRoot, ".ontoly", "cache", "compiler"),
+      cacheDir: compilerCacheDirectory(repository),
       workers: cli.flags.has("workers") ? flagNumber(cli, "workers", 1) : undefined,
       onProgress: createBuildProgressListener(cli),
       passes: await compilerPasses(),
@@ -529,6 +529,7 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
         sourceSnapshot,
         cli,
         source: repository.source,
+        sharedGraphPath: compilerCacheGraphPath(repository),
       });
     }
 
@@ -600,7 +601,7 @@ async function outputCommand(cli: ParsedCli): Promise<void> {
       write: false,
       mode: flagBoolean(cli, "no-cache") ? "clean" : "incremental",
       cache: repository.source.kind === "local" && !flagBoolean(cli, "no-cache"),
-      cacheDir: join(repository.outputRoot, ".ontoly", "cache", "compiler"),
+      cacheDir: compilerCacheDirectory(repository),
       workers: cli.flags.has("workers") ? flagNumber(cli, "workers", 1) : undefined,
       onProgress: createBuildProgressListener(cli),
       passes: await compilerPasses(),
@@ -625,6 +626,7 @@ async function outputCommand(cli: ParsedCli): Promise<void> {
       sourceSnapshot: repository.source.kind === "local" ? result.sourceSnapshot : undefined,
       cli,
       source: repository.source,
+      sharedGraphPath: compilerCacheGraphPath(repository),
     });
 
     if (flagBoolean(cli, "json")) {
@@ -2436,10 +2438,10 @@ async function createCapabilityEngineForCli(cli: ParsedCli, graph: SoftwareGraph
 async function writeSemanticModelArtifact(rootInput: string, outputDir: string): Promise<TypeScriptProject> {
   const root = resolve(rootInput);
   const directory = join(root, outputDir);
-  const { analyzeTypeScriptProject, serializeTypeScriptProject } = await typeScriptSemantics();
+  const { analyzeTypeScriptProject, normalizeTypeScriptProject } = await typeScriptSemantics();
   const project = analyzeTypeScriptProject({ root });
   await mkdir(directory, { recursive: true });
-  await writeFile(semanticModelPath(root, outputDir), serializeTypeScriptProject(project), "utf8");
+  await writeFile(semanticModelPath(root, outputDir), `${JSON.stringify(normalizeTypeScriptProject(project))}\n`, "utf8");
   return project;
 }
 
@@ -2514,6 +2516,15 @@ function shouldWriteOutputBundle(cli: ParsedCli, outputDir: string): boolean {
   return flagBoolean(cli, "bundle") || isOntolyOutputDirectory(outputDir);
 }
 
+function compilerCacheDirectory(repository: PreparedRepository): string {
+  return join(repository.outputRoot, ".ontoly", "cache", "compiler");
+}
+
+/** The graph the compiler cache keeps; a bundle graph with the same bytes is linked to it. */
+function compilerCacheGraphPath(repository: PreparedRepository): string {
+  return getGraphArtifactPaths({ root: repository.outputRoot, directory: compilerCacheDirectory(repository) }).graph;
+}
+
 function isOntolyOutputDirectory(path: string): boolean {
   return path.replace(/\\/g, "/").split("/").pop() === "ontoly-output";
 }
@@ -2524,6 +2535,7 @@ async function writeOutputBundle(input: {
   readonly graph: SoftwareGraph;
   readonly semanticModel?: TypeScriptProject | undefined;
   readonly sourceSnapshot?: SourceSnapshot | undefined;
+  readonly sharedGraphPath: string;
   readonly cli: ParsedCli;
   readonly source: RepositorySource;
 }): Promise<OntolyOutputBundle> {
@@ -2533,6 +2545,7 @@ async function writeOutputBundle(input: {
     graph: input.graph,
     semanticModel: flagBoolean(input.cli, "no-semantic") ? undefined : input.semanticModel,
     sourceSnapshot: input.sourceSnapshot,
+    sharedGraphPath: input.sharedGraphPath,
     source: sourceSummary(input.source) as { readonly kind: "local" | "remote"; readonly remote?: string | undefined },
     includeHtml: !flagBoolean(input.cli, "no-html"),
     maxHtmlNodes: flagNumber(input.cli, "max-nodes", 2500),

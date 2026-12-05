@@ -1,5 +1,5 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { mkdir, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   analyzeSemanticCoverage,
   type SemanticCoverageReport,
@@ -13,7 +13,7 @@ import {
   type SoftwareGraphEdge,
   type SoftwareGraphNode,
 } from "@0xsarwagya/ontoly-core";
-import { writeGraphAlias, writeJsonFile } from "@0xsarwagya/ontoly-cache";
+import { writeGraphAlias, writeGraphFile, writeJsonFile } from "@0xsarwagya/ontoly-cache";
 import { SOURCE_SNAPSHOT_FILE, type SourceSnapshot } from "@0xsarwagya/ontoly-compiler";
 import { createSemanticIndex, encodeSemanticIndex } from "@0xsarwagya/ontoly-core";
 import { createInteractiveHtmlGraph } from "@0xsarwagya/ontoly-plugin-html";
@@ -28,6 +28,8 @@ export interface OntolyOutputBundleOptions {
   readonly source?: OntolyOutputSource | undefined;
   /** The sources the graph was built from, which read commands compare with the work tree. */
   readonly sourceSnapshot?: SourceSnapshot | undefined;
+  /** A graph file elsewhere, such as the compiler cache's, to hard-link instead of keeping a second copy. */
+  readonly sharedGraphPath?: string | undefined;
   readonly includeHtml?: boolean | undefined;
   readonly maxHtmlNodes?: number | undefined;
   readonly maxHtmlEdges?: number | undefined;
@@ -46,7 +48,7 @@ export interface OntolyOutputBundle {
 }
 
 export interface OutputBundleManifest {
-  readonly version: "2.1.0";
+  readonly version: "3.0.0";
   readonly repository: {
     readonly name: string;
     readonly root: string;
@@ -72,6 +74,9 @@ export interface OutputBundleManifest {
   readonly artifacts: Record<string, readonly string[]>;
   readonly files: readonly string[];
 }
+
+/** Written by earlier versions and listed by no current manifest. */
+const OBSOLETE_BUNDLE_FILES = ["indexes.json", "nodes/all.json", "relationships/all.json"];
 
 export interface GraphCommunitySummary {
   readonly id: string;
@@ -100,6 +105,7 @@ export async function createOntolyOutputBundle(
   const communityDetails = detectGraphCommunities(graph);
   const communities = communityDetails.map(({ nodes: _nodes, edges: _edges, ...summary }) => summary);
   const files: string[] = [];
+  const previousFiles = await readManifestFiles(directory);
 
   // Streamed and compact: no artifact is ever held as one string, so none can outgrow a JavaScript string.
   const writeJson = async (path: string, value: unknown): Promise<void> => {
@@ -113,12 +119,13 @@ export async function createOntolyOutputBundle(
     files.push(path);
   };
 
-  await writeJson("SoftwareGraph.json", graph);
+  await mkdir(directory, { recursive: true });
+  await writeGraphFile(join(directory, "SoftwareGraph.json"), graph, options.sharedGraphPath);
+  files.push("SoftwareGraph.json");
   await writeGraphAlias(join(directory, "SoftwareGraph.json"), join(directory, "graph.json"));
   files.push("graph.json");
   await writeJson("diagnostics.json", graph.diagnostics);
   await writeJson("metadata.json", graph.metadata);
-  await writeJson("indexes.json", graph.indexes);
   await writeJson("index.json", encodeSemanticIndex(semanticIndex));
   await writeJson("statistics.json", query.stats());
   await writeJson("coverage.json", coverage);
@@ -131,8 +138,8 @@ export async function createOntolyOutputBundle(
 
   if (options.semanticModel) {
     // Loaded here so that importing this module doesn't load the TypeScript compiler.
-    const { serializeTypeScriptProject } = await import("@0xsarwagya/ontoly-typescript");
-    await writeText("semantic-model.json", serializeTypeScriptProject(options.semanticModel));
+    const { normalizeTypeScriptProject } = await import("@0xsarwagya/ontoly-typescript");
+    await writeJson("semantic-model.json", normalizeTypeScriptProject(options.semanticModel));
   }
 
   await writeJson("reports/architecture.json", architectureReport(graph, query));
@@ -141,15 +148,6 @@ export async function createOntolyOutputBundle(
   await writeJson("reports/configuration.json", configurationReport(graph));
   await writeJson("reports/frameworks.json", frameworkReport(graph));
   await writeJson("reports/workspace.json", workspaceReport(graph));
-
-  // Every node and relationship is in SoftwareGraph.json; these split views don't repeat it as all.json.
-  for (const [type, nodes] of groupNodesByType(graph.nodes)) {
-    await writeJson(`nodes/by-type/${kebabCase(type)}.json`, nodes);
-  }
-
-  for (const [type, edges] of groupEdgesByType(graph.edges)) {
-    await writeJson(`relationships/by-type/${kebabCase(type)}.json`, edges);
-  }
 
   await writeJson("communities/communities.json", communities);
   for (const [index, community] of communityDetails.entries()) {
@@ -186,6 +184,7 @@ export async function createOntolyOutputBundle(
   // Small and read by people, so kept indented.
   await writeBundleFile(directory, "manifest.json", `${JSON.stringify(manifest, null, 2)}\n`);
   files.push("manifest.json");
+  await removeObsoleteFiles(directory, [...previousFiles, ...OBSOLETE_BUNDLE_FILES], files);
 
   return {
     directory,
@@ -197,6 +196,42 @@ export async function createOntolyOutputBundle(
 
 function resolveOutputDirectory(root: string, directory: string): string {
   return isAbsolute(directory) ? directory : join(root, directory);
+}
+
+async function readManifestFiles(directory: string): Promise<readonly string[]> {
+  try {
+    const manifest = JSON.parse(await readFile(join(directory, "manifest.json"), "utf8")) as { readonly files?: unknown };
+    return Array.isArray(manifest.files) ? manifest.files.filter((file): file is string => typeof file === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Deletes listed files the bundle no longer writes; only inside `directory`, never through a link out of it. */
+async function removeObsoleteFiles(directory: string, candidates: readonly string[], currentFiles: readonly string[]): Promise<void> {
+  const current = new Set(currentFiles);
+  const realDirectory = await realpath(directory);
+  for (const file of new Set(candidates)) {
+    const target = resolve(directory, file);
+    if (current.has(file) || !isInsideDirectory(directory, target)) continue;
+    const realParent = await realpath(dirname(target)).catch(() => undefined);
+    const isParentInside = realParent !== undefined && (realParent === realDirectory || isInsideDirectory(realDirectory, realParent));
+    if (!isParentInside) continue;
+    await rm(target, { force: true });
+    await removeEmptyDirectories(directory, dirname(target));
+  }
+}
+
+async function removeEmptyDirectories(directory: string, start: string): Promise<void> {
+  for (let current = start; isInsideDirectory(directory, current); current = dirname(current)) {
+    const isRemoved = await rmdir(current).then(() => true, () => false);
+    if (!isRemoved) return;
+  }
+}
+
+function isInsideDirectory(directory: string, target: string): boolean {
+  const path = relative(directory, target);
+  return path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
 }
 
 async function writeBundleFile(root: string, path: string, contents: string): Promise<void> {
@@ -215,7 +250,8 @@ function createManifest(
   return {
     // 2.0.0: no nodes/all.json or relationships/all.json, and community files hold ids instead of nodes and edges.
     // 2.1.0: sources and sources.json.
-    version: "2.1.0",
+    // 3.0.0: no indexes.json or nodes/ and relationships/ splits, and reports hold ids instead of nodes and edges.
+    version: "3.0.0",
     repository: {
       name: graph.repository.name,
       root: graph.repository.root,
@@ -244,15 +280,12 @@ function createManifest(
         "graph.json",
         "diagnostics.json",
         "metadata.json",
-        "indexes.json",
         "index.json",
         "statistics.json",
         ...(sourceSnapshot ? [SOURCE_SNAPSHOT_FILE] : []),
       ],
       semantic: ["index.json", "semantic-model.json", "coverage.json", "quality.json"].filter((file) => allFiles.includes(file)),
       reports: allFiles.filter((file) => file.startsWith("reports/")),
-      nodes: allFiles.filter((file) => file.startsWith("nodes/")),
-      relationships: allFiles.filter((file) => file.startsWith("relationships/")),
       communities: allFiles.filter((file) => file.startsWith("communities/")),
       html: allFiles.filter((file) => file.startsWith("html/")),
     },
@@ -276,14 +309,14 @@ function architectureReport(graph: SoftwareGraph, query: QueryEngine): Record<st
     repository: graph.repository.name,
     graphHash: graph.metadata.deterministicHash,
     statistics: query.stats(),
-    frameworks: graph.nodes.filter((node) => node.type === "Framework"),
-    packages: graph.nodes.filter((node) => node.type === "Package"),
-    modules: graph.nodes.filter((node) => node.type === "Module"),
-    controllers: graph.nodes.filter((node) => node.type === "Controller"),
-    services: graph.nodes.filter((node) => node.type === "Service"),
-    repositories: graph.nodes.filter((node) => node.type === "Repository"),
-    routes: graph.nodes.filter((node) => node.type === "Route"),
-    configuration: graph.nodes.filter((node) => node.type === "Configuration" || node.type === "EnvironmentVariable"),
+    frameworkIds: listNodeIds(graph, (node) => node.type === "Framework"),
+    packageIds: listNodeIds(graph, (node) => node.type === "Package"),
+    moduleIds: listNodeIds(graph, (node) => node.type === "Module"),
+    controllerIds: listNodeIds(graph, (node) => node.type === "Controller"),
+    serviceIds: listNodeIds(graph, (node) => node.type === "Service"),
+    repositoryIds: listNodeIds(graph, (node) => node.type === "Repository"),
+    routeIds: listNodeIds(graph, (node) => node.type === "Route"),
+    configurationIds: listNodeIds(graph, (node) => node.type === "Configuration" || node.type === "EnvironmentVariable"),
   };
 }
 
@@ -291,18 +324,18 @@ function apiReport(graph: SoftwareGraph): Record<string, unknown> {
   const apiNodeTypes = new Set<NodeType>(["Route", "Operation", "Controller", "Middleware", "Guard", "Permission"]);
   const apiRelationshipTypes = new Set<RelationshipType>(["HANDLES", "MOUNTS", "AUTHORIZES", "USES", "CALLS", "CONTAINS"]);
   return {
-    nodes: graph.nodes.filter((node) => apiNodeTypes.has(node.type)),
-    edges: graph.edges.filter((edge) => apiRelationshipTypes.has(edge.type)),
+    nodeIds: listNodeIds(graph, (node) => apiNodeTypes.has(node.type)),
+    edgeIds: listEdgeIds(graph, (edge) => apiRelationshipTypes.has(edge.type)),
   };
 }
 
 function dependencyReport(graph: SoftwareGraph, query: QueryEngine): Record<string, unknown> {
   const relationshipTypes = new Set<RelationshipType>(["DEPENDS_ON", "IMPORTS", "USES", "INJECTS", "PROVIDES"]);
   return {
-    packages: graph.nodes.filter((node) => node.type === "Package"),
-    modules: graph.nodes.filter((node) => node.type === "Module"),
-    services: graph.nodes.filter((node) => node.type === "Service" || node.type === "Provider" || node.type === "Repository"),
-    edges: graph.edges.filter((edge) => relationshipTypes.has(edge.type)),
+    packageIds: listNodeIds(graph, (node) => node.type === "Package"),
+    moduleIds: listNodeIds(graph, (node) => node.type === "Module"),
+    serviceIds: listNodeIds(graph, (node) => node.type === "Service" || node.type === "Provider" || node.type === "Repository"),
+    edgeIds: listEdgeIds(graph, (edge) => relationshipTypes.has(edge.type)),
     cycles: query.detectCycles(["DEPENDS_ON", "IMPORTS"]).map((cycle) => [...cycle]),
   };
 }
@@ -311,25 +344,34 @@ function configurationReport(graph: SoftwareGraph): Record<string, unknown> {
   const nodeTypes = new Set<NodeType>(["Configuration", "EnvironmentVariable", "BuildTarget"]);
   const relationshipTypes = new Set<RelationshipType>(["CONFIGURES", "READS", "WRITES", "USES"]);
   return {
-    nodes: graph.nodes.filter((node) => nodeTypes.has(node.type)),
-    edges: graph.edges.filter((edge) => relationshipTypes.has(edge.type)),
+    nodeIds: listNodeIds(graph, (node) => nodeTypes.has(node.type)),
+    edgeIds: listEdgeIds(graph, (edge) => relationshipTypes.has(edge.type)),
   };
 }
 
 function frameworkReport(graph: SoftwareGraph): Record<string, unknown> {
   const frameworkIds = new Set(graph.nodes.filter((node) => node.type === "Framework").map((node) => node.id));
   return {
-    frameworks: graph.nodes.filter((node) => node.type === "Framework"),
-    edges: graph.edges.filter((edge) => frameworkIds.has(edge.from) || frameworkIds.has(edge.to)),
+    frameworkIds: [...frameworkIds],
+    edgeIds: listEdgeIds(graph, (edge) => frameworkIds.has(edge.from) || frameworkIds.has(edge.to)),
   };
 }
 
 function workspaceReport(graph: SoftwareGraph): Record<string, unknown> {
   const nodeTypes = new Set<NodeType>(["Workspace", "Application", "Package", "Module", "Script", "Task", "Pipeline", "Workflow", "Job", "Step"]);
   return {
-    nodes: graph.nodes.filter((node) => nodeTypes.has(node.type)),
-    edges: graph.edges.filter((edge) => edge.type === "CONTAINS" || edge.type === "EXECUTES" || edge.type === "DEPENDS_ON"),
+    nodeIds: listNodeIds(graph, (node) => nodeTypes.has(node.type)),
+    edgeIds: listEdgeIds(graph, (edge) => edge.type === "CONTAINS" || edge.type === "EXECUTES" || edge.type === "DEPENDS_ON"),
   };
+}
+
+// Ids, not copies: the nodes and relationships are in SoftwareGraph.json.
+function listNodeIds(graph: SoftwareGraph, isIncluded: (node: SoftwareGraphNode) => boolean): readonly string[] {
+  return graph.nodes.filter(isIncluded).map((node) => node.id);
+}
+
+function listEdgeIds(graph: SoftwareGraph, isIncluded: (edge: SoftwareGraphEdge) => boolean): readonly string[] {
+  return graph.edges.filter(isIncluded).map((edge) => edge.id);
 }
 
 function architectureGraph(graph: SoftwareGraph): SoftwareGraph {
@@ -357,36 +399,6 @@ function architectureGraph(graph: SoftwareGraph): SoftwareGraph {
     nodes,
     edges: graph.edges.filter((edge) => nodeIds.has(edge.from) && nodeIds.has(edge.to)),
   };
-}
-
-function groupNodesByType(nodes: readonly SoftwareGraphNode[]): readonly (readonly [NodeType, readonly SoftwareGraphNode[]])[] {
-  const groups = new Map<NodeType, SoftwareGraphNode[]>();
-  for (const node of nodes) {
-    const group = groups.get(node.type);
-    if (group) {
-      group.push(node);
-    } else {
-      groups.set(node.type, [node]);
-    }
-  }
-  return [...groups.entries()]
-    .map(([type, values]) => [type, values.sort(compareNodes)] as const)
-    .sort(([left], [right]) => compareCodeUnits(left, right));
-}
-
-function groupEdgesByType(edges: readonly SoftwareGraphEdge[]): readonly (readonly [RelationshipType, readonly SoftwareGraphEdge[]])[] {
-  const groups = new Map<RelationshipType, SoftwareGraphEdge[]>();
-  for (const edge of edges) {
-    const group = groups.get(edge.type);
-    if (group) {
-      group.push(edge);
-    } else {
-      groups.set(edge.type, [edge]);
-    }
-  }
-  return [...groups.entries()]
-    .map(([type, values]) => [type, values.sort(compareEdges)] as const)
-    .sort(([left], [right]) => compareCodeUnits(left, right));
 }
 
 function detectGraphCommunities(graph: SoftwareGraph): readonly GraphCommunityDetail[] {
@@ -491,19 +503,4 @@ function countBy(values: readonly string[]): Record<string, number> {
     counts.set(value, (counts.get(value) ?? 0) + 1);
   }
   return Object.fromEntries([...counts.entries()].sort(([left], [right]) => compareCodeUnits(left, right)));
-}
-
-function kebabCase(value: string): string {
-  return value
-    .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
-    .replace(/_/g, "-")
-    .toLowerCase();
-}
-
-function compareNodes(left: SoftwareGraphNode, right: SoftwareGraphNode): number {
-  return compareCodeUnits(left.id, right.id);
-}
-
-function compareEdges(left: SoftwareGraphEdge, right: SoftwareGraphEdge): number {
-  return compareCodeUnits(left.id, right.id);
 }
