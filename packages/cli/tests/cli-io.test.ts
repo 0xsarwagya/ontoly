@@ -54,6 +54,25 @@ describe.skipIf(!existsSync(cli))("CLI input handling", () => {
     expect([beforeEdit, afterEdit]).toEqual([false, true]);
   });
 
+  it("answers MCP requests from the graph that ontoly build rewrote under it", async () => {
+    const cwd = repositoryWithOneFunction();
+    spawnSync(process.execPath, [cli, "build", "."], { cwd, encoding: "utf8" });
+    const server = spawn(process.execPath, [cli, "mcp"], { cwd });
+    const responses = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
+    const requestGraphHash = async (): Promise<unknown> => {
+      server.stdin.write("{\"capability\":\"GraphStatistics\"}\n");
+      return JSON.parse(String((await responses.next()).value)).provenance.graphHash;
+    };
+
+    const beforeRebuild = await requestGraphHash();
+    writeFileSync(join(cwd, "index.ts"), "export function renamed(): string {\n  return \"ok\";\n}\n");
+    spawnSync(process.execPath, [cli, "build", "."], { cwd, encoding: "utf8" });
+    const afterRebuild = await requestGraphHash();
+    server.stdin.end();
+
+    expect(afterRebuild).not.toBe(beforeRebuild);
+  });
+
   it("answers an MCP request that has no trailing newline", () => {
     const result = runCli(["mcp"], "{\"capability\":\"GraphStatistics\"}");
 
