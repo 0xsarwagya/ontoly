@@ -1803,10 +1803,10 @@ function collectClassMethodCalls(
       continue;
     }
 
-    const executableMember = classMemberExecutable(member);
+    const executableBody = findExecutableBody(member);
 
-    if (classId && executableMember) {
-      collectExecutableFacts(context, classId, executableMember, { includeCalls: true });
+    if (classId && executableBody) {
+      collectExecutableFacts(context, classId, executableBody, { includeCalls: true });
     }
   }
 }
@@ -1828,7 +1828,7 @@ function collectDecoratorArgumentFacts(context: AnalyzerContext, ownerId: string
   }
 }
 
-function classMemberExecutable(member: ts.ClassElement): ts.Node | undefined {
+function findExecutableBody(member: ts.ClassElement): ts.Node | undefined {
   if (ts.isPropertyDeclaration(member)) {
     return member.initializer;
   }
@@ -2127,8 +2127,8 @@ function resolveCallTarget(
   }
 
   // `this.run()` displays as `run`; it must not match a module-level `run`.
-  const dropsReceiver = ts.isPropertyAccessExpression(expression) && !callee.includes(".");
-  const local = dropsReceiver ? undefined : context.localSymbols.get(callee) ?? context.importedIdentifiers.get(callee);
+  const isReceiverDropped = ts.isPropertyAccessExpression(expression) && !callee.includes(".");
+  const local = isReceiverDropped ? undefined : context.localSymbols.get(callee) ?? context.importedIdentifiers.get(callee);
 
   if (local) {
     return local;

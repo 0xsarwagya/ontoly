@@ -9,7 +9,7 @@ import {
   type SourceSpan,
 } from "@0xsarwagya/ontoly-core";
 
-export const PYTHON_SEMANTIC_MODEL_VERSION = "1.1.0";
+export const PYTHON_SEMANTIC_MODEL_VERSION = "1.2.0";
 export const PYTHON_ANALYZER_NAME = "python";
 export const PYTHON_ANALYZER_VERSION = "0.1.0";
 
@@ -31,6 +31,7 @@ export interface PythonProject {
   readonly decorators: readonly PythonDecorator[];
   readonly calls: readonly PythonCall[];
   readonly assignments: readonly PythonAssignment[];
+  readonly instanceAttributes: readonly PythonInstanceAttribute[];
   readonly diagnostics: readonly PythonDiagnostic[];
   readonly metadata: PythonSemanticModelMetadata;
 }
@@ -150,6 +151,16 @@ export interface PythonAssignment {
   readonly span: SourceSpan;
 }
 
+// One binding of `self.<name>` in a method, or a class-level `<name>: T`; both types unset when unknown.
+export interface PythonInstanceAttribute {
+  readonly classId: string;
+  readonly name: string;
+  readonly file: string;
+  readonly span: SourceSpan;
+  readonly annotation?: string | undefined;
+  readonly valueType?: string | undefined;
+}
+
 export interface PythonDiagnostic {
   readonly code: string;
   readonly message: string;
@@ -173,6 +184,7 @@ interface FileContext {
   readonly decorators: PythonDecorator[];
   readonly calls: PythonCall[];
   readonly assignments: PythonAssignment[];
+  readonly instanceAttributes: PythonInstanceAttribute[];
   readonly diagnostics: PythonDiagnostic[];
 }
 
@@ -197,6 +209,7 @@ export function analyzePythonProject(input: AnalyzePythonProjectInput): PythonPr
   const decorators: PythonDecorator[] = [];
   const calls: PythonCall[] = [];
   const assignments: PythonAssignment[] = [];
+  const instanceAttributes: PythonInstanceAttribute[] = [];
   const diagnostics: PythonDiagnostic[] = [];
   let parseErrors = 0;
 
@@ -253,6 +266,7 @@ export function analyzePythonProject(input: AnalyzePythonProjectInput): PythonPr
       decorators,
       calls,
       assignments,
+      instanceAttributes,
       diagnostics,
     };
 
@@ -271,6 +285,7 @@ export function analyzePythonProject(input: AnalyzePythonProjectInput): PythonPr
     decorators,
     calls,
     assignments,
+    instanceAttributes,
     diagnostics,
     metadata: { fileCount: sourceFiles.length, parseErrors },
   };
@@ -444,6 +459,7 @@ function walkClassBody(ctx: FileContext, block: SyntaxNode, classId: string, cla
       const expr = child.namedChild(0);
       if (expr?.type === "assignment") {
         processAssignment(ctx, expr, classId);
+        recordClassLevelAnnotation(ctx, expr, classId);
       }
     }
   }
@@ -492,7 +508,84 @@ function processMethodDefinition(
   const block = node.namedChildren.find(c => c.type === "block");
   if (block) {
     collectCallsAndImports(ctx, block, methodId);
+    collectInstanceAttributes(ctx, block, classId, parameters);
   }
+}
+
+function recordClassLevelAnnotation(ctx: FileContext, assignment: SyntaxNode, classId: string): void {
+  const target = assignment.childForFieldName("left");
+  const annotation = assignment.childForFieldName("type")?.text;
+  if (target?.type !== "identifier" || !annotation) return;
+  ctx.instanceAttributes.push({
+    classId,
+    name: target.text,
+    file: ctx.file,
+    span: nodeSpan(ctx.file, assignment),
+    annotation,
+  });
+}
+
+// `self` in a nested class is that class's instance, so its bindings are not collected here.
+function collectInstanceAttributes(
+  ctx: FileContext,
+  node: SyntaxNode,
+  classId: string,
+  parameters: readonly PythonParameter[],
+): void {
+  if (node.type === "class_definition") return;
+  if (node.type === "assignment") {
+    recordSelfAssignment(ctx, node, classId, parameters);
+  }
+  for (const child of node.namedChildren) {
+    collectInstanceAttributes(ctx, child, classId, parameters);
+  }
+}
+
+const UNPACKING_TARGET_TYPES = new Set(["pattern_list", "tuple_pattern", "list_pattern"]);
+
+function recordSelfAssignment(
+  ctx: FileContext,
+  assignment: SyntaxNode,
+  classId: string,
+  parameters: readonly PythonParameter[],
+): void {
+  const target = assignment.childForFieldName("left");
+  if (!target) return;
+  const recordBinding = (name: string, annotation?: string, valueType?: string): void => {
+    ctx.instanceAttributes.push({
+      classId,
+      name,
+      file: ctx.file,
+      span: nodeSpan(ctx.file, assignment),
+      annotation,
+      valueType,
+    });
+  };
+
+  if (UNPACKING_TARGET_TYPES.has(target.type)) {
+    for (const name of target.namedChildren.map(getSelfAttributeName)) {
+      if (name) recordBinding(name);
+    }
+    return;
+  }
+  const name = getSelfAttributeName(target);
+  const annotation = assignment.childForFieldName("type")?.text;
+  const value = assignment.childForFieldName("right");
+  if (!name || (!annotation && value?.type === "none")) return;
+  recordBinding(name, annotation, annotation ? undefined : inferAssignedValueType(value, parameters));
+}
+
+function getSelfAttributeName(node: SyntaxNode): string | undefined {
+  const isSelfAttribute = node.type === "attribute" && node.childForFieldName("object")?.text === "self";
+  return isSelfAttribute ? node.childForFieldName("attribute")?.text : undefined;
+}
+
+// A parameter's annotation, or the callee of a constructor-like call; undefined for anything else.
+function inferAssignedValueType(value: SyntaxNode | null, parameters: readonly PythonParameter[]): string | undefined {
+  if (value?.type === "identifier") {
+    return parameters.find(parameter => parameter.name === value.text)?.annotation;
+  }
+  return value?.type === "call" ? value.childForFieldName("function")?.text : undefined;
 }
 
 function processFunctionDefinition(

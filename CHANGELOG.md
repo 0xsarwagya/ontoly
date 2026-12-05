@@ -2,6 +2,20 @@
 
 All notable Ontoly changes are tracked here.
 
+## Unreleased
+
+### Fixed
+
+- **Python calls through instance attributes have `CALLS` edges.** `self._endpoint.request()` resolved to nothing, even when `__init__` declared `endpoint: TokenEndpoint`. An attribute's class now comes from its annotation (`self.x: T = ...` or a class-level `x: T`); without one, every assignment must name the same class, through an annotated parameter (`self.x = param`) or a constructor call (`self.x = T(...)`). On a 72-file SDK, 217 more calls resolve, and methods called through `self.<field>` with no incoming call went from 13 of 18 to 1, a call on a built-in `set`.
+  - `Optional[T]`, `T | None`, `Union[T, None]`, string annotations and generic arguments name `T`, and chains such as `self.config.http.get()` resolve link by link.
+  - Methods and attributes are found on base classes while each class has a single base, for `self.method()` too.
+  - An attribute whose type is unknown, third-party or conflicting, or that is bound by tuple unpacking, still gets no edge.
+  - The Python semantic model and the Python frontend cache are now `1.2.0`, so the first build after upgrading parses Python files again.
+- **TypeScript calls made inside callbacks have `CALLS` edges.** The walker stopped at every nested function, so calls in `run: async () => …`, `cache.get(key, () => …)` or `ids.map((id) => …)` were dropped. Anonymous callbacks now belong to the enclosing owner; declared functions, methods and classes still own their own calls. On a large NestJS service, called methods with no incoming call went from 255 of 2,096 (12%) to 41 (2%).
+  - Constructors, get/set accessors, property initializers and static blocks attribute their calls to the class.
+  - The TypeScript frontend cache is now `1.3.0`, so the first build after upgrading analyzes TypeScript files again.
+- **TypeScript calls on typed receivers have `CALLS` edges.** Only `this`/`super` chains and variables built with `new` gave a receiver its class, so `controller.ingest(body)` on a typed parameter, `ledger.close()` on a typed local or `ledger.open()` on a constructor parameter resolved to nothing. Every property-access call now resolves through the type checker, `this.run()` no longer lands on a module-level `run` of the same name, and calls inside decorator arguments belong to the decorated method or class. On the same NestJS service, called methods with no incoming call went from 41 of 2,096 to 10; the rest are interface dispatch and name collisions.
+
 ## 1.3.6
 
 ### Fixed

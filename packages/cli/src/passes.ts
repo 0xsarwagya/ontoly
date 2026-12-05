@@ -5,8 +5,8 @@ import { createPythonFrontendPass } from "@0xsarwagya/ontoly-parser-python";
 import { createTypeScriptFrontendPass } from "@0xsarwagya/ontoly-parser-typescript";
 
 /**
- * The default compiler passes wired by the Ontoly CLI: repository intelligence,
- * the TypeScript frontend, and the OpenAPI frontend.
+ * The default compiler passes wired by the Ontoly CLI: repository intelligence
+ * and the TypeScript, Python, Go, and OpenAPI frontends.
  *
  * Exposed as a public convenience so callers can supply the batteries-included
  * pass set to lower-level entrypoints such as `buildSoftwareGraph` or

@@ -181,23 +181,23 @@ describe("typescript call owners", () => {
     project = analyzeTypeScriptProject({ root: await createCallbackFixture(), files: ["src/checkout.ts"] });
   });
 
-  const callTarget = (ownerId: string, expression: string) =>
+  const findCallTarget = (ownerId: string, expression: string) =>
     project.calls.find((call) => call.ownerId === ownerId && call.expression === expression)?.targetId;
 
   it("attributes calls inside an arrow callback to the enclosing method", () => {
-    expect(callTarget("method:src/checkout.ts:Checkout.schedule", "this.flush")).toBe("method:src/checkout.ts:Checkout.flush");
+    expect(findCallTarget("method:src/checkout.ts:Checkout.schedule", "this.flush")).toBe("method:src/checkout.ts:Checkout.flush");
   });
 
   it("attributes calls inside a map callback to the enclosing method", () => {
-    expect(callTarget("method:src/checkout.ts:Checkout.settle", "this.ledger.record")).toBe("method:src/checkout.ts:Ledger.record");
+    expect(findCallTarget("method:src/checkout.ts:Checkout.settle", "this.ledger.record")).toBe("method:src/checkout.ts:Ledger.record");
   });
 
   it("attributes constructor calls to the class", () => {
-    expect(callTarget("class:src/checkout.ts:Checkout", "this.ledger.open")).toBe("method:src/checkout.ts:Ledger.open");
+    expect(findCallTarget("class:src/checkout.ts:Checkout", "this.ledger.open")).toBe("method:src/checkout.ts:Ledger.open");
   });
 
   it("attributes getter calls to the class", () => {
-    expect(callTarget("class:src/checkout.ts:Checkout", "this.count")).toBe("method:src/checkout.ts:Checkout.count");
+    expect(findCallTarget("class:src/checkout.ts:Checkout", "this.count")).toBe("method:src/checkout.ts:Checkout.count");
   });
 
   it("keeps a declared function's calls out of the module", () => {
@@ -214,27 +214,27 @@ describe("typescript call receivers", () => {
     project = analyzeTypeScriptProject({ root: await createReceiverFixture(), files: ["src/billing.ts"] });
   });
 
-  const callTarget = (ownerId: string, expression: string) =>
+  const findCallTarget = (ownerId: string, expression: string) =>
     project.calls.find((call) => call.ownerId === ownerId && call.expression === expression)?.targetId;
 
   it("resolves a call on a typed parameter inside a callback", () => {
-    expect(callTarget("fn:src/billing.ts:registerRoutes", "ledger.record")).toBe("method:src/billing.ts:Ledger.record");
+    expect(findCallTarget("fn:src/billing.ts:registerRoutes", "ledger.record")).toBe("method:src/billing.ts:Ledger.record");
   });
 
   it("resolves a call on a typed local", () => {
-    expect(callTarget("method:src/billing.ts:Billing.close", "ledger.close")).toBe("method:src/billing.ts:Ledger.close");
+    expect(findCallTarget("method:src/billing.ts:Billing.close", "ledger.close")).toBe("method:src/billing.ts:Ledger.close");
   });
 
   it("resolves a call on an injected constructor parameter", () => {
-    expect(callTarget("class:src/billing.ts:Billing", "ledger.open")).toBe("method:src/billing.ts:Ledger.open");
+    expect(findCallTarget("class:src/billing.ts:Billing", "ledger.open")).toBe("method:src/billing.ts:Ledger.open");
   });
 
   it("attributes decorator argument calls to the decorated method", () => {
-    expect(callTarget("method:src/billing.ts:Billing.refund", "Billing.isAllowed")).toBe("method:src/billing.ts:Billing.isAllowed");
+    expect(findCallTarget("method:src/billing.ts:Billing.refund", "Billing.isAllowed")).toBe("method:src/billing.ts:Billing.isAllowed");
   });
 
   it("keeps a this call off a module function with the same name", () => {
-    expect(callTarget("method:src/billing.ts:Billing.refund", "this.settle")).toBe("method:src/billing.ts:Billing.settle");
+    expect(findCallTarget("method:src/billing.ts:Billing.refund", "this.settle")).toBe("method:src/billing.ts:Billing.settle");
   });
 });
 

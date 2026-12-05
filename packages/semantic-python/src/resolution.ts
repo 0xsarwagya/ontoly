@@ -4,6 +4,7 @@ import type {
   PythonCall,
   PythonClass,
   PythonImport,
+  PythonInstanceAttribute,
   PythonProject,
 } from "@0xsarwagya/ontoly-python";
 
@@ -22,16 +23,20 @@ export class PythonNameResolver {
   private readonly fileIds: ReadonlyMap<string, string>;
   private readonly roots: readonly string[];
   private readonly classIds: ReadonlyMap<string, string>;
+  private readonly classesById: ReadonlyMap<string, PythonClass>;
   private readonly callableIds: ReadonlyMap<string, string>;
-  private readonly methodClassNames: ReadonlyMap<string, string>;
+  private readonly methodClassIds: ReadonlyMap<string, string>;
+  private readonly instanceAttributes: ReadonlyMap<string, readonly PythonInstanceAttribute[]>;
   private readonly bindings: ReadonlyMap<string, Location>;
 
   constructor(project: PythonProject) {
     this.fileIds = new Map(project.files.map((file) => [file.file, file.id]));
     this.roots = sourceRoots(new Set(this.fileIds.keys()));
     this.classIds = idsByLocation(project.classes);
+    this.classesById = new Map(project.classes.map((cls) => [cls.id, cls]));
     this.callableIds = idsByLocation([...project.functions, ...project.methods]);
-    this.methodClassNames = new Map(project.methods.map((method) => [method.id, method.className]));
+    this.methodClassIds = new Map(project.methods.map((method) => [method.id, method.classId]));
+    this.instanceAttributes = groupBindingsByAttribute(project.instanceAttributes);
     this.bindings = unambiguousBindings(project.imports.flatMap((imp) =>
       this.importBindings(imp).map(([name, location]) => [locationKey(imp.file, name), location] as const),
     ));
@@ -44,9 +49,13 @@ export class PythonNameResolver {
   }
 
   callTargetId(call: PythonCall): string | undefined {
-    if (call.receiverName && call.methodName && CLASS_RECEIVERS.has(call.receiverName)) {
-      const className = this.methodClassNames.get(call.ownerId);
-      return className ? this.callableIds.get(locationKey(call.file, `${className}.${call.methodName}`)) : undefined;
+    const [receiver = "", ...attributePath] = call.receiverName?.split(".") ?? [];
+    if (call.methodName && CLASS_RECEIVERS.has(receiver)) {
+      const receiverClassId = attributePath.reduce<string | undefined>(
+        (classId, attribute) => classId && this.resolveAttributeClassId(classId, attribute),
+        this.methodClassIds.get(call.ownerId),
+      );
+      return receiverClassId && this.findMethodId(receiverClassId, call.methodName);
     }
     return call.calleeName ? this.idAt(this.callableIds, this.locateDotted(call.file, call.calleeName)) : undefined;
   }
@@ -55,6 +64,47 @@ export class PythonNameResolver {
     const baseId = this.idAt(this.classIds, this.locateDotted(cls.file, base));
     // `class User(User):` extends an imported User, which the local declaration shadows here.
     return baseId === cls.id ? undefined : baseId;
+  }
+
+  private findMethodId(classId: string, methodName: string): string | undefined {
+    for (const cls of this.walkLinearAncestry(classId)) {
+      const methodId = this.callableIds.get(locationKey(cls.file, `${cls.name}.${methodName}`));
+      if (methodId) return methodId;
+    }
+    return undefined;
+  }
+
+  // Annotations decide an attribute's class; without one, every assigned value must name the same class.
+  private resolveAttributeClassId(classId: string, attribute: string): string | undefined {
+    for (const cls of this.walkLinearAncestry(classId)) {
+      const bindings = this.instanceAttributes.get(formatAttributeKey(cls.id, attribute));
+      if (!bindings) continue;
+      const annotated = bindings.filter((binding) => binding.annotation !== undefined);
+      const typeExpressions = annotated.length > 0
+        ? annotated.map((binding) => binding.annotation)
+        : bindings.map((binding) => binding.valueType);
+      const candidateClassIds = new Set(typeExpressions.map((typeExpression) =>
+        typeExpression && this.resolveTypeClassId(cls.file, typeExpression)));
+      return candidateClassIds.size === 1 ? [...candidateClassIds][0] : undefined;
+    }
+    return undefined;
+  }
+
+  private resolveTypeClassId(file: string, typeExpression: string): string | undefined {
+    const className = parseAnnotatedClassName(typeExpression);
+    return className ? this.idAt(this.classIds, this.locateDotted(file, className)) : undefined;
+  }
+
+  // The class and its ancestors while each has exactly one base, so the method resolution order is that chain.
+  private *walkLinearAncestry(classId: string): Generator<PythonClass> {
+    const visited = new Set<string>();
+    let cls = this.classesById.get(classId);
+    while (cls && !visited.has(cls.id)) {
+      visited.add(cls.id);
+      yield cls;
+      const baseId = cls.bases.length === 1 ? this.baseClassId(cls, cls.bases[0]!) : undefined;
+      cls = baseId ? this.classesById.get(baseId) : undefined;
+    }
   }
 
   private importBindings(imp: PythonImport): readonly ImportBinding[] {
@@ -115,6 +165,42 @@ export class PythonNameResolver {
 
 function locationKey(file: string, name: string): string {
   return `${file}\0${name}`;
+}
+
+function formatAttributeKey(classId: string, attribute: string): string {
+  return `${classId}\0${attribute}`;
+}
+
+function groupBindingsByAttribute(
+  attributes: readonly PythonInstanceAttribute[],
+): ReadonlyMap<string, readonly PythonInstanceAttribute[]> {
+  const bindings = new Map<string, PythonInstanceAttribute[]>();
+  for (const attribute of attributes) {
+    const key = formatAttributeKey(attribute.classId, attribute.name);
+    const group = bindings.get(key);
+    if (group) group.push(attribute);
+    else bindings.set(key, [attribute]);
+  }
+  return bindings;
+}
+
+// `T`, `"T"`, `Optional[T]`, `T | None`, `Union[T, None]` and `T[Args]` name the class `T`; other types name none.
+function parseAnnotatedClassName(typeExpression: string): string | undefined {
+  const expression = typeExpression.trim();
+  const quoted = /^(["'])(.+)\1$/.exec(expression);
+  if (quoted) return parseAnnotatedClassName(quoted[2]!);
+  const members = splitNonNoneMembers(expression);
+  if (members.length !== 1) return undefined;
+  if (members[0] !== expression) return parseAnnotatedClassName(members[0]!);
+  return /^([A-Za-z_][\w.]*)(?:\[.*\])?$/.exec(expression)?.[1];
+}
+
+function splitNonNoneMembers(expression: string): string[] {
+  const optional = /^(?:typing\.)?Optional\[(.+)\]$/.exec(expression);
+  if (optional) return [optional[1]!];
+  const union = /^(?:typing\.)?Union\[(.+)\]$/.exec(expression);
+  const members = union ? union[1]!.split(",") : expression.split("|");
+  return members.map((member) => member.trim()).filter((member) => member !== "None");
 }
 
 function idsByLocation(
