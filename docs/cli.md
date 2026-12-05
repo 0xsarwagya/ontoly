@@ -72,6 +72,29 @@ ontoly enhancer run semantic-index .
 
 Most commands support `--json`.
 
+## JSON Output
+
+Every object a command prints with `--json` or `--format json`, and every
+`ontoly mcp` response, carries two fields:
+
+- `ontolyVersion`: the version of the CLI that printed it.
+- `schemaVersion`: the version of the JSON output contract, now `1.0.0`.
+
+Additive changes, such as a new field or a new command, keep the major version
+of `schemaVersion`. A breaking change, such as a field renamed, moved, removed
+or given another type, bumps it. Check the major version before reading the
+rest of the output.
+
+These outputs are top-level arrays and stay unversioned, because wrapping them
+would break their consumers:
+
+- `ontoly skills validate --global --json`
+- `ontoly mcp --list`
+
+`--log-json` lines are log events, not command output, and carry neither field.
+The validation-lab scripts behind `validate`, `evaluate`, `leaderboard`,
+`benchmark semantic` and `benchmark performance` print their own output.
+
 ## Interactive Folder Selection
 
 When `ontoly build` or `ontoly output` runs in an interactive terminal without a
@@ -229,7 +252,7 @@ Use one of these stable ids: class:src/auth.service.ts:AuthService
 
 `ontoly semantic` reads `.ontoly/semantic-model.json` when present and prints a
 summary by default. Use `--format json` or `--json` to print the canonical JSON
-representation.
+representation, plus `ontolyVersion` and `schemaVersion`.
 
 `ontoly frameworks` runs the default framework registry against the semantic
 model and reports detected frameworks, analyzer versions, analyzer coverage, and

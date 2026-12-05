@@ -216,6 +216,8 @@ const logger = createCliLogger(parsed);
 const ENHANCER_CACHE_MAX_BYTES = 5_000_000;
 const ENHANCER_DISK_CACHE_EXCLUDED_ARTIFACTS = new Set(["SemanticIndex", "Semantics", "SoftwareGraph", "HtmlGraph"]);
 const JSON_WRITE_BUFFER_BYTES = 1024 * 1024;
+// Major bumps on a breaking change to any --json output; additive changes keep it.
+const JSON_OUTPUT_SCHEMA_VERSION = "1.0.0";
 const EVIDENCE_PACK_NODE_LIMIT = 20;
 const EVIDENCE_PACK_EDGE_LIMIT = 50;
 const EVIDENCE_PACK_FILE_LIMIT = 10;
@@ -487,7 +489,7 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
 
     if (!graph || result.status === "failed") {
       if (flagBoolean(cli, "json")) {
-        logger.write(JSON.stringify({
+        writeJsonOutput({
           status: result.status,
           source: sourceSummary(repository.source),
           files: result.discovery.files.length,
@@ -498,7 +500,7 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
           artifacts,
           cache: serializeCompilerCache(result.cache),
           profile: result.profile,
-        }, null, 2));
+        });
       } else {
         logger.info(`Indexed ${result.discovery.files.length} files`);
         logger.info("Built 0 nodes");
@@ -534,7 +536,7 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
     }
 
     if (flagBoolean(cli, "json")) {
-      logger.write(JSON.stringify({
+      writeJsonOutput({
         status: result.status,
         source: sourceSummary(repository.source),
         files: result.discovery.files.length,
@@ -550,7 +552,7 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
         } : undefined,
         cache: serializeCompilerCache(result.cache),
         profile: result.profile,
-      }, null, 2));
+      });
       process.exitCode = result.status === "success" ? 0 : 1;
       return;
     }
@@ -629,13 +631,13 @@ async function outputCommand(cli: ParsedCli): Promise<void> {
     });
 
     if (flagBoolean(cli, "json")) {
-      logger.write(JSON.stringify({
+      writeJsonOutput({
         source: sourceSummary(repository.source),
         directory: bundle.directory,
         files: bundle.files,
         communities: bundle.communities.length,
         graphHash: graph.metadata.deterministicHash,
-      }, null, 2));
+      });
       return;
     }
 
@@ -662,11 +664,11 @@ async function analyzeCommand(cli: ParsedCli): Promise<void> {
   const summary = semanticModelSummary(project);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify({
+    writeJsonOutput({
       ...summary,
       validation,
       path: semanticModelPath(root, outputDir),
-    }, null, 2));
+    });
     process.exitCode = validation.ok ? 0 : 1;
     return;
   }
@@ -698,7 +700,7 @@ async function semanticCommand(cli: ParsedCli): Promise<void> {
   const { serializeTypeScriptProject, validateTypeScriptSemanticModel } = await typeScriptSemantics();
 
   if (format === "json") {
-    logger.write(serializeTypeScriptProject(project).trimEnd());
+    writeJsonOutput(JSON.parse(serializeTypeScriptProject(project)));
     return;
   }
 
@@ -746,7 +748,7 @@ async function frameworksCommand(cli: ParsedCli): Promise<void> {
   };
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(result, null, 2));
+    writeJsonOutput(result);
     return;
   }
 
@@ -810,7 +812,7 @@ async function inspectCommand(cli: ParsedCli): Promise<void> {
   if (!target) {
     if (flagBoolean(cli, "json")) {
       const summary = { graph: summarizeGraph(graph), stats: query.stats() };
-      logger.write(JSON.stringify(attachGraphFreshness(summary, freshness), null, 2));
+      writeJsonOutput(summary, freshness);
       return;
     }
 
@@ -821,7 +823,7 @@ async function inspectCommand(cli: ParsedCli): Promise<void> {
   const inspection = inspectTarget(query, target);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(attachGraphFreshness(inspection, freshness), null, 2));
+    writeJsonOutput(inspection, freshness);
     return;
   }
 
@@ -833,7 +835,7 @@ async function graphCommand(cli: ParsedCli): Promise<void> {
   const format = flagString(cli, "format", flagBoolean(cli, "json") ? "json" : "summary");
 
   if (format === "json") {
-    logger.write(JSON.stringify(graph, null, 2));
+    writeJsonOutput(graph);
     return;
   }
 
@@ -884,7 +886,7 @@ async function traceCommand(cli: ParsedCli): Promise<void> {
   }
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(attachGraphFreshness(trace, freshness), null, 2));
+    writeJsonOutput(trace, freshness);
     return;
   }
 
@@ -908,7 +910,7 @@ async function diffCommand(cli: ParsedCli): Promise<void> {
   const diff = diffSoftwareGraphs(base, head);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(diff, null, 2));
+    writeJsonOutput(diff);
     return;
   }
 
@@ -992,7 +994,7 @@ async function statsCommand(cli: ParsedCli): Promise<void> {
   const stats = createQueryEngine(graph).stats();
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(stats, null, 2));
+    writeJsonOutput(stats);
     return;
   }
 
@@ -1006,7 +1008,7 @@ async function architectureCommand(cli: ParsedCli): Promise<void> {
   const format = flagString(cli, "format", "");
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(summary, null, 2));
+    writeJsonOutput(summary);
     return;
   }
 
@@ -1046,7 +1048,7 @@ async function capabilityCommand(
   const result = engine.execute(capability, input);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(attachGraphFreshness(capabilityResultToJson(result), freshness), null, 2));
+    writeJsonOutput(capabilityResultToJson(result), freshness);
     return;
   }
 
@@ -1095,7 +1097,7 @@ async function profileCommand(cli: ParsedCli): Promise<void> {
   };
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(profile, null, 2));
+    writeJsonOutput(profile);
     return;
   }
 
@@ -1232,7 +1234,7 @@ async function coverageCommand(cli: ParsedCli): Promise<void> {
   const format = flagString(cli, "format", flagBoolean(cli, "json") ? "json" : "human");
 
   if (format === "json") {
-    logger.write(JSON.stringify(attachGraphFreshness(report, freshness), null, 2));
+    writeJsonOutput(report, freshness);
     return;
   }
 
@@ -1252,7 +1254,7 @@ async function reportCommand(cli: ParsedCli): Promise<void> {
   const format = flagString(cli, "format", flagBoolean(cli, "json") ? "json" : "markdown");
 
   if (format === "json") {
-    logger.write(JSON.stringify(report, null, 2));
+    writeJsonOutput(report);
     return;
   }
 
@@ -1288,7 +1290,7 @@ async function searchCommand(cli: ParsedCli): Promise<void> {
   const result = executeSearch(index, queryText, category, limit, cli.command);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(attachGraphFreshness(searchResultToJson(result), freshness), null, 2));
+    writeJsonOutput(searchResultToJson(result), freshness);
     return;
   }
 
@@ -1312,7 +1314,7 @@ async function queryCommand(cli: ParsedCli): Promise<void> {
   const result = executeQueryOperation(query, operation, target, Number(flagString(cli, "depth", "3")));
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(attachGraphFreshness(result, freshness), null, 2));
+    writeJsonOutput(result, freshness);
     return;
   }
 
@@ -1335,7 +1337,7 @@ async function doctorCommand(cli: ParsedCli): Promise<void> {
   const ok = isDoctorPassing(checks);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify({ checks, recommendations, languages, support }, null, 2));
+    writeJsonOutput({ checks, recommendations, languages, support });
     process.exitCode = ok ? 0 : 1;
     return;
   }
@@ -1381,7 +1383,7 @@ async function mcpCommand(cli: ParsedCli): Promise<void> {
   const { graph } = await loadGraphForReading(cli);
 
   if (flagBoolean(cli, "list")) {
-    logger.write(JSON.stringify(createMcpRuntime(graph).capabilities, null, 2));
+    writeJsonOutput(createMcpRuntime(graph).capabilities);
     return;
   }
 
@@ -1398,7 +1400,7 @@ async function mcpCommand(cli: ParsedCli): Promise<void> {
       // Checked per request: sources change while the server runs, and the graph file's mtime does not show it.
       const freshness = checkGraphFreshness(root, directory);
       const response = executeMcpRequestLine(await getRuntimeForGraphOnDisk(), line);
-      process.stdout.write(`${JSON.stringify(attachGraphFreshness(response, await freshness))}\n`);
+      process.stdout.write(`${JSON.stringify(attachOutputMetadata(response, await freshness))}\n`);
     }
   }
 }
@@ -1465,7 +1467,7 @@ async function skillsCommand(cli: ParsedCli): Promise<void> {
     case "list": {
       const skills = await listOntolySkills(process.cwd());
       if (flagBoolean(cli, "json")) {
-        logger.write(JSON.stringify({ skills }, null, 2));
+        writeJsonOutput({ skills });
         return;
       }
 
@@ -1495,7 +1497,7 @@ async function skillsCommand(cli: ParsedCli): Promise<void> {
         ? await validateInstalledOntolySkills({ cliVersion: cliVersion() })
         : [await validateOntolySkills(process.cwd(), { output, cliVersion: cliVersion() })];
       if (flagBoolean(cli, "json")) {
-        logger.write(JSON.stringify(global ? reports : reports[0], null, 2));
+        writeJsonOutput(global ? reports : reports[0]);
       } else if (reports.length === 0) {
         logger.write(`No Ontoly skills installed in ${userSkillsRoots().join(", ")}.`);
       } else {
@@ -1513,7 +1515,7 @@ async function skillsCommand(cli: ParsedCli): Promise<void> {
     case "doctor": {
       const report = await doctorOntolySkills(process.cwd(), { cliVersion: cliVersion() });
       if (flagBoolean(cli, "json")) {
-        logger.write(JSON.stringify(report, null, 2));
+        writeJsonOutput(report);
         return;
       }
 
@@ -1555,7 +1557,7 @@ async function enhancerCommand(cli: ParsedCli): Promise<void> {
       };
 
       if (flagBoolean(cli, "json")) {
-        logger.write(JSON.stringify(result, null, 2));
+        writeJsonOutput(result);
         return;
       }
 
@@ -1595,7 +1597,7 @@ async function enhancerCommand(cli: ParsedCli): Promise<void> {
           docs: "docs/enhancers.md",
         });
       }
-      logger.write(JSON.stringify(manifest, null, 2));
+      writeJsonOutput(manifest);
       return;
     }
 
@@ -1609,7 +1611,12 @@ async function enhancerCommand(cli: ParsedCli): Promise<void> {
           docs: "docs/enhancers.md#pipeline-visualization",
         });
       }
-      logger.write(visualizeEnhancerPipeline(enhancers, format as "json" | "mermaid" | "dot").trimEnd());
+      const pipeline = visualizeEnhancerPipeline(enhancers, format as "json" | "mermaid" | "dot");
+      if (format === "json") {
+        writeJsonOutput(JSON.parse(pipeline));
+      } else {
+        logger.write(pipeline.trimEnd());
+      }
       return;
     }
 
@@ -1636,7 +1643,7 @@ async function enhancerCommand(cli: ParsedCli): Promise<void> {
       };
 
       if (flagBoolean(cli, "json")) {
-        logger.write(JSON.stringify(result, null, 2));
+        writeJsonOutput(result);
       } else {
         logger.write(`Enhancer ${action}: ${status}`);
         logger.write("");
@@ -1678,10 +1685,10 @@ async function enhancerCommand(cli: ParsedCli): Promise<void> {
       const summaryPath = await writeEnhancerArtifacts(resolve(root), outputDir, result);
 
       if (flagBoolean(cli, "json")) {
-        logger.write(JSON.stringify({
+        writeJsonOutput({
           ...enhancerPipelineResultToJson(result),
           output: summaryPath,
-        }, null, 2));
+        });
         return;
       }
 
@@ -1735,7 +1742,7 @@ async function semanticsCommand(cli: ParsedCli): Promise<void> {
       const artifactPath = join(resolve(root), outputDir, "enhancers", "artifacts", "semantics.json");
 
       if (flagBoolean(cli, "json")) {
-        logger.write(JSON.stringify({
+        writeJsonOutput({
           status: artifact ? "PASS" : "FAIL",
           output: artifactPath,
           summary: summaryPath,
@@ -1744,7 +1751,7 @@ async function semanticsCommand(cli: ParsedCli): Promise<void> {
           statistics: artifact && typeof artifact.data === "object" && artifact.data && !Array.isArray(artifact.data)
             ? (artifact.data as JsonObject).statistics
             : {},
-        }, null, 2));
+        });
         return;
       }
 
@@ -1771,7 +1778,11 @@ async function semanticsCommand(cli: ParsedCli): Promise<void> {
 
       if (!query) {
         const summary = semanticsArtifactSummary(artifact);
-        logger.write(flagBoolean(cli, "json") ? JSON.stringify(summary, null, 2) : formatSemanticsSummary(summary));
+        if (flagBoolean(cli, "json")) {
+          writeJsonOutput(summary);
+        } else {
+          logger.write(formatSemanticsSummary(summary));
+        }
         return;
       }
 
@@ -1784,7 +1795,7 @@ async function semanticsCommand(cli: ParsedCli): Promise<void> {
         features: intelligence.feature(query),
         evidence: intelligence.evidence(query),
       };
-      logger.write(JSON.stringify(context, null, 2));
+      writeJsonOutput(context);
       return;
     }
 
@@ -1801,7 +1812,7 @@ async function semanticsCommand(cli: ParsedCli): Promise<void> {
       };
 
       if (flagBoolean(cli, "json")) {
-        logger.write(JSON.stringify(result, null, 2));
+        writeJsonOutput(result);
       } else {
         logger.write(`Semantics validation: ${status}`);
         if (issues.length === 0) {
@@ -1862,7 +1873,7 @@ async function historyCommand(cli: ParsedCli): Promise<void> {
       const artifactsRoot = join(resolve(root), outputDir, "enhancers", "artifacts");
 
       if (flagBoolean(cli, "json")) {
-        logger.write(JSON.stringify({
+        writeJsonOutput({
           status: artifact ? "PASS" : "FAIL",
           outputs: {
             history: join(artifactsRoot, "history.json"),
@@ -1874,7 +1885,7 @@ async function historyCommand(cli: ParsedCli): Promise<void> {
           summary: summaryPath,
           graphHash: graph.metadata.deterministicHash,
           artifactHash: artifact?.hash,
-        }, null, 2));
+        });
         return;
       }
 
@@ -1912,7 +1923,7 @@ async function historyCommand(cli: ParsedCli): Promise<void> {
       };
 
       if (flagBoolean(cli, "json")) {
-        logger.write(JSON.stringify(result, null, 2));
+        writeJsonOutput(result);
       } else {
         logger.write(`History validation: ${status}`);
         if (issues.length === 0) {
@@ -1939,7 +1950,7 @@ async function historyCommand(cli: ParsedCli): Promise<void> {
       const result = executeHistoryQuery(action, query, intelligence, artifact, limit);
 
       if (flagBoolean(cli, "json")) {
-        logger.write(JSON.stringify(result, null, 2));
+        writeJsonOutput(result);
         return;
       }
 
@@ -2416,8 +2427,22 @@ async function checkGraphFreshnessForCli(cli: ParsedCli, root: string): Promise<
   return freshness;
 }
 
-function attachGraphFreshness(output: unknown, freshness: GraphFreshness | undefined): unknown {
-  return freshness && isJsonObject(output) ? { ...output, graphFreshness: freshness } : output;
+function writeJsonOutput(output: unknown, freshness?: GraphFreshness): void {
+  logger.write(JSON.stringify(attachOutputMetadata(output, freshness), null, 2));
+}
+
+// Arrays stay bare: wrapping them would break their consumers.
+function attachOutputMetadata(output: unknown, freshness: GraphFreshness | undefined): unknown {
+  if (!isJsonObject(output)) {
+    return output;
+  }
+
+  return {
+    ...output,
+    ...(freshness && { graphFreshness: freshness }),
+    ontolyVersion: cliVersion(),
+    schemaVersion: JSON_OUTPUT_SCHEMA_VERSION,
+  };
 }
 
 async function loadSemanticIndexForCli(cli: ParsedCli, graph: SoftwareGraph): Promise<SemanticIndex> {
@@ -5519,7 +5544,7 @@ function printCommandHelp(command: string): void {
 function printVersion(cli: ParsedCli): void {
   const version = cliVersion();
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify({ name: "@0xsarwagya/ontoly-cli", version }, null, 2));
+    writeJsonOutput({ name: "@0xsarwagya/ontoly-cli", version });
     return;
   }
 
