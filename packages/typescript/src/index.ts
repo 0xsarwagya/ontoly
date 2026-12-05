@@ -2,12 +2,14 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import ts from "typescript";
 import {
+  addCallSiteSummaries,
   compareCodeUnits,
   createDiagnosticId,
   createNodeId,
   normalizePath,
   stableHash,
   stableStringify,
+  type CallSite,
   type DiagnosticSeverity,
   type JsonObject,
   type NodeType,
@@ -335,6 +337,7 @@ interface AnalyzerContext {
   readonly imports: TypeScriptImport[];
   readonly exports: TypeScriptExport[];
   readonly calls: TypeScriptCall[];
+  readonly callSites: Map<ts.CallExpression, CallSite>;
   readonly decorators: TypeScriptDecorator[];
   readonly types: TypeScriptTypeReference[];
   readonly heritage: TypeScriptHeritage[];
@@ -343,6 +346,7 @@ interface AnalyzerContext {
   readonly throws: TypeScriptThrowExpression[];
   readonly environmentAccesses: TypeScriptEnvironmentAccess[];
   readonly diagnostics: SoftwareGraphDiagnostic[];
+  readonly projectFiles: ReadonlySet<string>;
   readonly declarationIds: Map<ts.Node, string>;
   readonly localSymbols: Map<string, string>;
   readonly importedIdentifiers: Map<string, string>;
@@ -542,6 +546,7 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
       imports: [],
       exports: [],
       calls: [],
+      callSites: new Map(),
       decorators: [],
       types: [],
       heritage: [],
@@ -550,6 +555,7 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
       throws: [],
       environmentAccesses: [],
       diagnostics,
+      projectFiles: relativeFiles,
       declarationIds,
       localSymbols: new Map(),
       importedIdentifiers: new Map(),
@@ -607,6 +613,11 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
   for (const context of contexts) {
     collectCalls(context);
     collectModuleSemantics(context);
+    addCallSiteSummaries(
+      context.symbols,
+      new Map([[context.relativeFile, context.moduleId]]),
+      [...context.callSites.values()],
+    );
   }
 
   const project = normalizeProject({
@@ -1785,21 +1796,45 @@ function collectClassMethodCalls(
 ): void {
   const classId = context.localSymbols.get(className);
 
-  for (const member of declaration.members) {
-    if (ts.isMethodDeclaration(member) && member.body) {
-      const methodName = propertyNameToString(member.name);
-      const methodId = methodName ? context.methodsByQualifiedName.get(`${className}.${methodName}`) : undefined;
+  if (classId) {
+    collectDecoratorArgumentFacts(context, classId, declaration);
+  }
 
-      if (methodId) {
-        collectFunctionLikeFacts(context, methodId, member, member.body);
-        continue;
-      }
+  for (const member of declaration.members) {
+    const methodName = ts.isMethodDeclaration(member) ? propertyNameToString(member.name) : undefined;
+    const methodId = methodName ? context.methodsByQualifiedName.get(`${className}.${methodName}`) : undefined;
+    const memberOwnerId = methodId ?? classId;
+
+    if (memberOwnerId) {
+      collectDecoratorArgumentFacts(context, memberOwnerId, member);
+    }
+
+    if (methodId && ts.isMethodDeclaration(member) && member.body) {
+      collectFunctionLikeFacts(context, methodId, member, member.body);
+      continue;
     }
 
     const executableBody = findExecutableBody(member);
 
     if (classId && executableBody) {
       collectExecutableFacts(context, classId, executableBody, { includeCalls: true });
+    }
+  }
+}
+
+// Decorator arguments run on behalf of what they decorate, e.g. a permission callback on a route method.
+function collectDecoratorArgumentFacts(context: AnalyzerContext, ownerId: string, node: ts.Node): void {
+  const decoratedNodes = [node, ...(ts.isFunctionLike(node) ? node.parameters : [])];
+
+  for (const decoratedNode of decoratedNodes) {
+    const decorators = ts.canHaveDecorators(decoratedNode) ? ts.getDecorators(decoratedNode) ?? [] : [];
+
+    for (const decorator of decorators) {
+      const decoratorArguments = ts.isCallExpression(decorator.expression) ? decorator.expression.arguments : [];
+
+      for (const argument of decoratorArguments) {
+        collectExecutableFacts(context, ownerId, argument, { includeCalls: true });
+      }
     }
   }
 }
@@ -1884,6 +1919,7 @@ function collectExecutableFacts(
       const targetId = resolveCallTarget(context, node.expression, scopedVariableTypes);
       const call = callModel(context, ownerId, node, targetId);
       context.calls.push(call);
+      recordRepositoryCallSite(context, node, call);
     }
 
     if (ts.isThrowStatement(node) && node.expression) {
@@ -1924,6 +1960,79 @@ function collectExecutableFacts(
   };
 
   visit(root);
+}
+
+// A call counts when it reaches a repository declaration, or when its callee is rooted at `this`/`super` or a
+// name bound in the repository and the checker binds it to a repository file.
+function recordRepositoryCallSite(context: AnalyzerContext, node: ts.CallExpression, call: TypeScriptCall): void {
+  if (!callsRepositoryCode(context, node.expression, call.targetId)) {
+    return;
+  }
+
+  const wasResolved = context.callSites.get(node)?.isResolved === true;
+  const isResolved = wasResolved || isRepositoryDeclaration(context, call.targetId);
+  context.callSites.set(node, { file: call.file, line: call.span.startLine, callee: call.expression, isResolved });
+}
+
+function callsRepositoryCode(context: AnalyzerContext, callee: ts.Expression, targetId: string | undefined): boolean {
+  if (targetId) {
+    return !targetId.startsWith("pkg:");
+  }
+
+  const root = findCalleeRoot(callee);
+  const isThisOrSuper = root.kind === ts.SyntaxKind.ThisKeyword || root.kind === ts.SyntaxKind.SuperKeyword;
+  const isRepositoryRoot = isThisOrSuper
+    ? root !== callee
+    : ts.isIdentifier(root) && isRepositoryBinding(context, root.text);
+
+  return isRepositoryRoot && bindsToRepositoryFile(context, callee);
+}
+
+function findCalleeRoot(callee: ts.Expression): ts.Expression {
+  let root = callee;
+
+  while (ts.isPropertyAccessExpression(root) || ts.isNonNullExpression(root)) {
+    root = root.expression;
+  }
+
+  return root;
+}
+
+function isRepositoryBinding(context: AnalyzerContext, name: string): boolean {
+  const importedId = context.importedIdentifiers.get(name);
+  return context.localSymbols.has(name) || (importedId !== undefined && !importedId.startsWith("pkg:"));
+}
+
+function bindsToRepositoryFile(context: AnalyzerContext, callee: ts.Expression): boolean {
+  const symbol = symbolForCallExpression(context, callee);
+  const declarations = symbol ? aliasedSymbol(context, symbol).declarations ?? [] : [];
+
+  return declarations.some((declaration) =>
+    context.projectFiles.has(toRelativePath(context.root, declaration.getSourceFile().fileName)) &&
+    !holdsPassedInCallable(declaration),
+  );
+}
+
+// A property or parameter that is not given a function in place calls whatever was passed in, so its target is unknown.
+function holdsPassedInCallable(declaration: ts.Declaration): boolean {
+  if (
+    ts.isPropertyDeclaration(declaration) ||
+    ts.isPropertyAssignment(declaration) ||
+    ts.isVariableDeclaration(declaration)
+  ) {
+    return !(declaration.initializer && isFunctionLikeInitializer(declaration.initializer));
+  }
+
+  return (
+    ts.isPropertySignature(declaration) ||
+    ts.isParameter(declaration) ||
+    ts.isShorthandPropertyAssignment(declaration)
+  );
+}
+
+function isRepositoryDeclaration(context: AnalyzerContext, targetId: string | undefined): boolean {
+  const kind = targetId ? context.symbols.get(targetId)?.kind : undefined;
+  return kind !== undefined && kind !== "Module";
 }
 
 function callModel(
@@ -2102,7 +2211,9 @@ function resolveCallTarget(
     return undefined;
   }
 
-  const local = context.localSymbols.get(callee) ?? context.importedIdentifiers.get(callee);
+  // `this.run()` displays as `run`; it must not match a module-level `run`.
+  const isReceiverDropped = ts.isPropertyAccessExpression(expression) && !callee.includes(".");
+  const local = isReceiverDropped ? undefined : context.localSymbols.get(callee) ?? context.importedIdentifiers.get(callee);
 
   if (local) {
     return local;
@@ -2123,8 +2234,12 @@ function resolveCallTarget(
       }
     }
 
-    if (receiverType) {
-      return context.projectMethodsByQualifiedName.get(`${receiverType}.${methodName}`);
+    const receiverMethodId = receiverType
+      ? context.projectMethodsByQualifiedName.get(`${receiverType}.${methodName}`)
+      : undefined;
+
+    if (receiverMethodId) {
+      return receiverMethodId;
     }
   }
 
@@ -2134,32 +2249,12 @@ function resolveCallTarget(
 }
 
 function resolveCallTargetBySymbol(context: AnalyzerContext, expression: ts.Expression): string | undefined {
-  if (!isThisOrSuperPropertyAccess(expression)) {
+  if (!ts.isPropertyAccessExpression(expression)) {
     return undefined;
   }
 
   const symbol = symbolForCallExpression(context, expression);
   return symbol ? resolveSymbolTarget(context, symbol) : undefined;
-}
-
-function isThisOrSuperPropertyAccess(expression: ts.Expression): boolean {
-  if (!ts.isPropertyAccessExpression(expression)) {
-    return false;
-  }
-
-  return isThisOrSuperRoot(expression.expression);
-}
-
-function isThisOrSuperRoot(expression: ts.Expression): boolean {
-  if (expression.kind === ts.SyntaxKind.ThisKeyword || expression.kind === ts.SyntaxKind.SuperKeyword) {
-    return true;
-  }
-
-  if (ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression)) {
-    return isThisOrSuperRoot(expression.expression);
-  }
-
-  return false;
 }
 
 function symbolForCallExpression(context: AnalyzerContext, expression: ts.Expression): ts.Symbol | undefined {

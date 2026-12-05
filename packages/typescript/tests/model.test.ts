@@ -207,6 +207,50 @@ describe("typescript call owners", () => {
   });
 });
 
+describe("typescript call sites", () => {
+  it("counts calls into repository code on the module, leaving built-ins, globals and injected callables out", async () => {
+    const project = analyzeTypeScriptProject({ root: await createCallSiteFixture(), files: ["src/orders.ts"] });
+    const moduleSymbol = project.symbols.find((symbol) => symbol.kind === "Module" && symbol.file === "src/orders.ts");
+
+    expect(moduleSymbol?.metadata?.callSites).toEqual({
+      candidates: 3,
+      resolved: 2,
+      unresolved: [{ line: 19, callee: "this.notifier.send" }],
+    });
+  });
+});
+
+describe("typescript call receivers", () => {
+  let project: TypeScriptProject;
+
+  beforeAll(async () => {
+    project = analyzeTypeScriptProject({ root: await createReceiverFixture(), files: ["src/billing.ts"] });
+  });
+
+  const findCallTarget = (ownerId: string, expression: string) =>
+    project.calls.find((call) => call.ownerId === ownerId && call.expression === expression)?.targetId;
+
+  it("resolves a call on a typed parameter inside a callback", () => {
+    expect(findCallTarget("fn:src/billing.ts:registerRoutes", "ledger.record")).toBe("method:src/billing.ts:Ledger.record");
+  });
+
+  it("resolves a call on a typed local", () => {
+    expect(findCallTarget("method:src/billing.ts:Billing.close", "ledger.close")).toBe("method:src/billing.ts:Ledger.close");
+  });
+
+  it("resolves a call on an injected constructor parameter", () => {
+    expect(findCallTarget("class:src/billing.ts:Billing", "ledger.open")).toBe("method:src/billing.ts:Ledger.open");
+  });
+
+  it("attributes decorator argument calls to the decorated method", () => {
+    expect(findCallTarget("method:src/billing.ts:Billing.refund", "Billing.isAllowed")).toBe("method:src/billing.ts:Billing.isAllowed");
+  });
+
+  it("keeps a this call off a module function with the same name", () => {
+    expect(findCallTarget("method:src/billing.ts:Billing.refund", "this.settle")).toBe("method:src/billing.ts:Billing.settle");
+  });
+});
+
 async function createFixture(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "ontoly-typescript-model-"));
   await mkdir(join(root, "src"), { recursive: true });
@@ -427,6 +471,92 @@ async function createJavaScriptFixture(): Promise<string> {
       "import { summarize } from './service.mjs';",
       "export const App = () => <output>{summarize([1, 2, 3])}</output>;",
       "export const loadFormatter = () => import('./formatter.cjs');",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  return root;
+}
+
+async function createCallSiteFixture(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "ontoly-typescript-call-sites-"));
+  await mkdir(join(root, "src"), { recursive: true });
+  await writeFile(
+    join(root, "src", "orders.ts"),
+    [
+      "export class Store {",
+      "  save(): void {}",
+      "}",
+      "",
+      "interface Notifier {",
+      "  send(): void;",
+      "}",
+      "",
+      "function audit(): void {}",
+      "",
+      "export class Orders {",
+      "  private readonly items: string[] = [];",
+      "",
+      "  constructor(private readonly store: Store, private readonly notifier: Notifier, private readonly clock: () => number) {}",
+      "",
+      "  place(): void {",
+      "    this.store.save();",
+      "    audit();",
+      "    this.notifier.send();",
+      "    this.items.push(\"order\");",
+      "    console.log(\"placed\");",
+      "    this.clock();",
+      "  }",
+      "}",
+    ].join("\n"),
+  );
+  return root;
+}
+
+async function createReceiverFixture(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "ontoly-typescript-receivers-"));
+  await mkdir(join(root, "src"), { recursive: true });
+  await writeFile(
+    join(root, "src", "billing.ts"),
+    [
+      "export class Ledger {",
+      "  open(): void {}",
+      "  record(id: string): string { return id; }",
+      "  close(): void {}",
+      "}",
+      "",
+      "export function createLedger(): Ledger { return new Ledger(); }",
+      "",
+      "function Guard(check: (id: string) => boolean): MethodDecorator { void check; return () => undefined; }",
+      "",
+      "function route(handler: (id: string) => string): void { void handler; }",
+      "",
+      "function settle(id: string): string { return id; }",
+      "",
+      "export function registerRoutes(ledger: Ledger): void {",
+      "  route((id) => ledger.record(id));",
+      "}",
+      "",
+      "export class Billing {",
+      "  constructor(private readonly ledger: Ledger) {",
+      "    ledger.open();",
+      "  }",
+      "",
+      "  static isAllowed(id: string): boolean { return id.length > 0; }",
+      "",
+      "  close(): void {",
+      "    const ledger = createLedger();",
+      "    ledger.close();",
+      "  }",
+      "",
+      "  @Guard((id) => Billing.isAllowed(id))",
+      "  refund(id: string): string {",
+      "    return this.settle(id);",
+      "  }",
+      "",
+      "  private settle(id: string): string { return settle(id); }",
+      "}",
       "",
     ].join("\n"),
     "utf8",

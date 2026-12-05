@@ -26,7 +26,8 @@ function label(symbol: CompilerSymbol | undefined): string {
 }
 
 const shop = compileFixture(SHOP_FILES);
-const clinicMethodCalls = compileFixture(CLINIC_FILES).edgesOf("CALLS", "Method");
+const clinic = compileFixture(CLINIC_FILES);
+const clinicMethodCalls = clinic.edgesOf("CALLS", "Method");
 
 describe("Python name resolution on a three-file package", () => {
   it("links files that import each other, including imports nested in try and if blocks", () => {
@@ -111,5 +112,17 @@ describe("Python calls through instance attributes", () => {
   it("gives untyped, third-party, conflicting and unpacked fields no edge", () => {
     const untypedCalls = clinicMethodCalls.filter((edge) => edge.startsWith("clinic/client.py:Client.call_untyped_fields"));
     expect(untypedCalls).toEqual([]);
+  });
+});
+
+describe("Python call sites", () => {
+  it("counts self and repository calls on the file, leaving untyped, third-party and injected callees out", () => {
+    const clientScript = [...clinic.symbolsById.values()].find((symbol) => symbol.kind === "Script" && symbol.file === "clinic/client.py");
+
+    expect(clientScript?.metadata?.callSites).toEqual({
+      candidates: 9,
+      resolved: 7,
+      unresolved: [{ line: 49, callee: "self._conflicting.send" }, { line: 50, callee: "self._unpacked.send" }],
+    });
   });
 });
