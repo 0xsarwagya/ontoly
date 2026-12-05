@@ -118,7 +118,7 @@ describe("incremental compiler cache", () => {
     };
 
     await buildSoftwareGraphWithArtifacts(options);
-    await rm(join(cacheDir, "products.json"));
+    await rm(join(cacheDir, "products", "fixture-product.json"));
     const rebuilt = await buildSoftwareGraphWithArtifacts(options);
 
     expect(rebuilt.cache).toMatchObject({ hit: false, reason: "products-missing" });
@@ -142,10 +142,12 @@ describe("incremental compiler cache", () => {
     };
 
     await buildSoftwareGraphWithArtifacts(options);
-    const productsPath = join(cacheDir, "products.json");
+    const productsPath = join(cacheDir, "products", "fixture-product.json");
     const products = await readFile(productsPath, "utf8");
-    const manifest = JSON.parse(await readFile(join(cacheDir, "cache.json"), "utf8")) as { readonly productsFingerprint: string };
-    expect(manifest.productsFingerprint).toBe(createHash("sha256").update(products).digest("hex"));
+    const manifest = JSON.parse(await readFile(join(cacheDir, "cache.json"), "utf8")) as {
+      readonly productDigests: Readonly<Record<string, string>>;
+    };
+    expect(manifest.productDigests["fixture-product"]).toBe(createHash("sha256").update(products).digest("hex"));
 
     // Same products, different bytes: the file is no longer the one that was committed.
     await writeFile(productsPath, JSON.stringify(JSON.parse(products), null, 2), "utf8");
@@ -154,6 +156,17 @@ describe("incremental compiler cache", () => {
     expect(rebuilt.cache).toMatchObject({ hit: false, reason: "products-mismatch" });
     expect(executions).toBe(2);
     expect((await buildSoftwareGraphWithArtifacts(options)).cache).toMatchObject({ hit: true, reason: "hit" });
+  });
+
+  it("removes the single products.json of compiler cache 3.0.0", async () => {
+    const root = await createFixture();
+    const cacheDir = join(root, ".ontoly", "cache", "compiler");
+    await mkdir(cacheDir, { recursive: true });
+    await writeFile(join(cacheDir, "products.json"), "{}", "utf8");
+
+    await buildSoftwareGraphWithArtifacts({ root, cacheDir, cache: true, mode: "incremental", write: false, passes: [fixturePass("1.0.0")] });
+
+    await expect(stat(join(cacheDir, "products.json"))).rejects.toThrow();
   });
 });
 

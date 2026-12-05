@@ -13,7 +13,7 @@ import {
   type SoftwareGraphEdge,
   type SoftwareGraphNode,
 } from "@0xsarwagya/ontoly-core";
-import { writeGraphAlias, writeGraphFile, writeJsonFile } from "@0xsarwagya/ontoly-cache";
+import { writeGraphAlias, writeJsonFile, writeSharedJsonFile } from "@0xsarwagya/ontoly-cache";
 import { SOURCE_SNAPSHOT_FILE, type SourceSnapshot } from "@0xsarwagya/ontoly-compiler";
 import { createSemanticIndex, encodeSemanticIndex } from "@0xsarwagya/ontoly-core";
 import { createInteractiveHtmlGraph } from "@0xsarwagya/ontoly-plugin-html";
@@ -28,8 +28,9 @@ export interface OntolyOutputBundleOptions {
   readonly source?: OntolyOutputSource | undefined;
   /** The sources the graph was built from, which read commands compare with the work tree. */
   readonly sourceSnapshot?: SourceSnapshot | undefined;
-  /** A graph file elsewhere, such as the compiler cache's, to hard-link instead of keeping a second copy. */
+  /** Files elsewhere, such as the compiler cache's, to hard-link instead of keeping a second copy. */
   readonly sharedGraphPath?: string | undefined;
+  readonly sharedSemanticModelPath?: string | undefined;
   readonly includeHtml?: boolean | undefined;
   readonly maxHtmlNodes?: number | undefined;
   readonly maxHtmlEdges?: number | undefined;
@@ -120,7 +121,7 @@ export async function createOntolyOutputBundle(
   };
 
   await mkdir(directory, { recursive: true });
-  await writeGraphFile(join(directory, "SoftwareGraph.json"), graph, options.sharedGraphPath);
+  await writeSharedJsonFile(join(directory, "SoftwareGraph.json"), graph, options.sharedGraphPath);
   files.push("SoftwareGraph.json");
   await writeGraphAlias(join(directory, "SoftwareGraph.json"), join(directory, "graph.json"));
   files.push("graph.json");
@@ -139,7 +140,8 @@ export async function createOntolyOutputBundle(
   if (options.semanticModel) {
     // Loaded here so that importing this module doesn't load the TypeScript compiler.
     const { normalizeTypeScriptProject } = await import("@0xsarwagya/ontoly-typescript");
-    await writeJson("semantic-model.json", normalizeTypeScriptProject(options.semanticModel));
+    await writeSharedJsonFile(join(directory, "semantic-model.json"), normalizeTypeScriptProject(options.semanticModel), options.sharedSemanticModelPath);
+    files.push("semantic-model.json");
   }
 
   await writeJson("reports/architecture.json", architectureReport(graph, query));
