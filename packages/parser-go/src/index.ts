@@ -21,7 +21,7 @@ import {
 export const GO_FRONTEND_NAME = GO_ANALYZER_NAME;
 export const GO_FRONTEND_PASS_ID = "@0xsarwagya/ontoly-parser-go:frontend";
 export const GO_FRONTEND_VERSION = GO_ANALYZER_VERSION;
-export const GO_FRONTEND_CACHE_VERSION = "1.0.0";
+export const GO_FRONTEND_CACHE_VERSION = "1.1.0";
 
 export interface GoFrontendResult {
   readonly symbols: GenerateGoCompilerArtifactsResult["symbols"];

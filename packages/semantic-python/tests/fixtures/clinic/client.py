@@ -13,7 +13,8 @@ class Settings:
 class Client:
     settings: Settings
 
-    def __init__(self, transport: Transport, fallback, retrying: "RetryingTransport | None" = None):
+    def __init__(self, transport: Transport, fallback, retrying: "RetryingTransport | None" = None, clock=None):
+        self._clock = clock
         self._transport = transport
         self._cache: "store.Store | None" = None
         self._backup = store.Store()
@@ -47,6 +48,9 @@ class Client:
         self._http.send(5)
         self._conflicting.send(6)
         self._unpacked.send(7)
+
+    def call_injected_callable(self):
+        return self._clock()
 
 
 class AuditedClient(Client):
