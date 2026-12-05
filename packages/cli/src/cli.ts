@@ -809,7 +809,7 @@ async function inspectCommand(cli: ParsedCli): Promise<void> {
   if (!target) {
     if (flagBoolean(cli, "json")) {
       const summary = { graph: summarizeGraph(graph), stats: query.stats() };
-      logger.write(JSON.stringify(withGraphFreshness(summary, freshness), null, 2));
+      logger.write(JSON.stringify(attachGraphFreshness(summary, freshness), null, 2));
       return;
     }
 
@@ -820,7 +820,7 @@ async function inspectCommand(cli: ParsedCli): Promise<void> {
   const inspection = inspectTarget(query, target);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(withGraphFreshness(inspection, freshness), null, 2));
+    logger.write(JSON.stringify(attachGraphFreshness(inspection, freshness), null, 2));
     return;
   }
 
@@ -883,7 +883,7 @@ async function traceCommand(cli: ParsedCli): Promise<void> {
   }
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(withGraphFreshness(trace, freshness), null, 2));
+    logger.write(JSON.stringify(attachGraphFreshness(trace, freshness), null, 2));
     return;
   }
 
@@ -1045,7 +1045,7 @@ async function capabilityCommand(
   const result = engine.execute(capability, input);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(withGraphFreshness(capabilityResultToJson(result), freshness), null, 2));
+    logger.write(JSON.stringify(attachGraphFreshness(capabilityResultToJson(result), freshness), null, 2));
     return;
   }
 
@@ -1231,7 +1231,7 @@ async function coverageCommand(cli: ParsedCli): Promise<void> {
   const format = flagString(cli, "format", flagBoolean(cli, "json") ? "json" : "human");
 
   if (format === "json") {
-    logger.write(JSON.stringify(withGraphFreshness(report, freshness), null, 2));
+    logger.write(JSON.stringify(attachGraphFreshness(report, freshness), null, 2));
     return;
   }
 
@@ -1287,7 +1287,7 @@ async function searchCommand(cli: ParsedCli): Promise<void> {
   const result = executeSearch(index, queryText, category, limit, cli.command);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(withGraphFreshness(searchResultToJson(result), freshness), null, 2));
+    logger.write(JSON.stringify(attachGraphFreshness(searchResultToJson(result), freshness), null, 2));
     return;
   }
 
@@ -1311,7 +1311,7 @@ async function queryCommand(cli: ParsedCli): Promise<void> {
   const result = executeQueryOperation(query, operation, target, Number(flagString(cli, "depth", "3")));
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(withGraphFreshness(result, freshness), null, 2));
+    logger.write(JSON.stringify(attachGraphFreshness(result, freshness), null, 2));
     return;
   }
 
@@ -1368,7 +1368,7 @@ async function mcpCommand(cli: ParsedCli): Promise<void> {
   const directory = await artifactDirectoryForCli(cli, root);
   const graphPaths = getGraphArtifactPaths({ root: resolve(root), directory });
   // Read before the graph, so a rebuild that lands while it loads still counts as a change.
-  const graphModifiedMs = await graphFileModifiedTime(graphPaths);
+  const graphModifiedMs = await readGraphModifiedTime(graphPaths);
   const { graph } = await loadGraphForReading(cli);
 
   if (flagBoolean(cli, "list")) {
@@ -1376,7 +1376,7 @@ async function mcpCommand(cli: ParsedCli): Promise<void> {
     return;
   }
 
-  const runtimeForGraphOnDisk = followGraphFile(
+  const getRuntimeForGraphOnDisk = followGraphFile(
     graphPaths,
     { runtime: await createMcpRuntimeForGraph(cli, root, directory, graph), graphModifiedMs },
     async () => createMcpRuntimeForGraph(cli, root, directory, await loadGraph({ root, directory })),
@@ -1388,8 +1388,8 @@ async function mcpCommand(cli: ParsedCli): Promise<void> {
     if (line.trim()) {
       // Checked per request: sources change while the server runs, and the graph file's mtime does not show it.
       const freshness = checkGraphFreshness(root, directory);
-      const response = executeMcpRequestLine(await runtimeForGraphOnDisk(), line);
-      process.stdout.write(`${JSON.stringify(withGraphFreshness(response, await freshness))}\n`);
+      const response = executeMcpRequestLine(await getRuntimeForGraphOnDisk(), line);
+      process.stdout.write(`${JSON.stringify(attachGraphFreshness(response, await freshness))}\n`);
     }
   }
 }
@@ -1417,7 +1417,7 @@ function followGraphFile(
 ): () => Promise<McpRuntime> {
   let { runtime, graphModifiedMs } = loaded;
   return async () => {
-    const modifiedMs = await graphFileModifiedTime(graphPaths);
+    const modifiedMs = await readGraphModifiedTime(graphPaths);
     if (modifiedMs !== graphModifiedMs) {
       const reloaded = await loadRuntime().catch(() => undefined);
       if (reloaded) {
@@ -1429,7 +1429,7 @@ function followGraphFile(
   };
 }
 
-async function graphFileModifiedTime(paths: GraphArtifactPaths): Promise<number | undefined> {
+async function readGraphModifiedTime(paths: GraphArtifactPaths): Promise<number | undefined> {
   const stats = await stat(paths.graph).catch(() => stat(paths.legacyGraph)).catch(() => undefined);
   return stats?.mtimeMs;
 }
@@ -2407,7 +2407,7 @@ async function checkGraphFreshnessForCli(cli: ParsedCli, root: string): Promise<
   return freshness;
 }
 
-function withGraphFreshness(output: unknown, freshness: GraphFreshness | undefined): unknown {
+function attachGraphFreshness(output: unknown, freshness: GraphFreshness | undefined): unknown {
   return freshness && isJsonObject(output) ? { ...output, graphFreshness: freshness } : output;
 }
 

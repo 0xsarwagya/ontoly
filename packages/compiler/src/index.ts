@@ -164,7 +164,7 @@ export async function doctorRepository(
     directory: graphDirectory ?? DEFAULT_BUILD_OUTPUT_DIRECTORY,
   });
   const languages = detectSourceLanguages(discovery.files, sourceLanguages);
-  const freshnessChecks = graphDirectory === undefined ? [] : await doctorGraphFreshness(discovery.root, graphDirectory);
+  const freshnessChecks = graphDirectory === undefined ? [] : await checkGraphFreshnessForDoctor(discovery.root, graphDirectory);
 
   const checks = [
     checkPackageJson(discovery.packageJsonPath, languages, sourceLanguages),
@@ -208,7 +208,7 @@ function checkPackageJson(
   };
 }
 
-async function doctorGraphFreshness(root: string, graphDirectory: string): Promise<readonly DoctorCheck[]> {
+async function checkGraphFreshnessForDoctor(root: string, graphDirectory: string): Promise<readonly DoctorCheck[]> {
   const freshness = await checkGraphFreshness(root, graphDirectory);
   if (!freshness) {
     return [];
