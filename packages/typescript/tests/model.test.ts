@@ -1,9 +1,10 @@
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import {
   analyzeTypeScriptProject,
+  type TypeScriptProject,
   clearTypeScriptProgramCache,
   deserializeTypeScriptProject,
   serializeTypeScriptProject,
@@ -173,6 +174,39 @@ describe("typescript semantic model", () => {
   });
 });
 
+describe("typescript call owners", () => {
+  let project: TypeScriptProject;
+
+  beforeAll(async () => {
+    project = analyzeTypeScriptProject({ root: await createCallbackFixture(), files: ["src/checkout.ts"] });
+  });
+
+  const callTarget = (ownerId: string, expression: string) =>
+    project.calls.find((call) => call.ownerId === ownerId && call.expression === expression)?.targetId;
+
+  it("attributes calls inside an arrow callback to the enclosing method", () => {
+    expect(callTarget("method:src/checkout.ts:Checkout.schedule", "this.flush")).toBe("method:src/checkout.ts:Checkout.flush");
+  });
+
+  it("attributes calls inside a map callback to the enclosing method", () => {
+    expect(callTarget("method:src/checkout.ts:Checkout.settle", "this.ledger.record")).toBe("method:src/checkout.ts:Ledger.record");
+  });
+
+  it("attributes constructor calls to the class", () => {
+    expect(callTarget("class:src/checkout.ts:Checkout", "this.ledger.open")).toBe("method:src/checkout.ts:Ledger.open");
+  });
+
+  it("attributes getter calls to the class", () => {
+    expect(callTarget("class:src/checkout.ts:Checkout", "this.count")).toBe("method:src/checkout.ts:Checkout.count");
+  });
+
+  it("keeps a declared function's calls out of the module", () => {
+    const owners = project.calls.filter((call) => call.expression === "register").map((call) => call.ownerId).sort();
+
+    expect(owners).toEqual(["fn:src/checkout.ts:registerDefault", "method:src/checkout.ts:Checkout.schedule"]);
+  });
+});
+
 async function createFixture(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "ontoly-typescript-model-"));
   await mkdir(join(root, "src"), { recursive: true });
@@ -269,6 +303,52 @@ async function createCallResolutionFixture(): Promise<string> {
       "  private finalize(): string {",
       "    return this.repository.find();",
       "  }",
+      "}",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+
+  return root;
+}
+
+async function createCallbackFixture(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "ontoly-typescript-callbacks-"));
+  await mkdir(join(root, "src"), { recursive: true });
+  await writeFile(
+    join(root, "src", "checkout.ts"),
+    [
+      "export class Ledger {",
+      "  open(): void {}",
+      "  record(id: string): string { return id; }",
+      "}",
+      "",
+      "function register(step: { run: () => Promise<void> }): void { void step; }",
+      "",
+      "export const registerDefault = () => register({ run: async () => undefined });",
+      "",
+      "export class Checkout {",
+      "  private readonly ledger = new Ledger();",
+      "",
+      "  constructor() {",
+      "    this.ledger.open();",
+      "  }",
+      "",
+      "  get total(): number {",
+      "    return this.count();",
+      "  }",
+      "",
+      "  count(): number { return 0; }",
+      "",
+      "  async settle(ids: string[]): Promise<void> {",
+      "    await Promise.all(ids.map((id) => this.ledger.record(id)));",
+      "  }",
+      "",
+      "  schedule(): void {",
+      "    register({ run: async () => this.flush() });",
+      "  }",
+      "",
+      "  flush(): void {}",
       "}",
       "",
     ].join("\n"),

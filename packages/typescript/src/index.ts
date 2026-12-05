@@ -1783,18 +1783,42 @@ function collectClassMethodCalls(
   declaration: ts.ClassLikeDeclaration,
   className: string,
 ): void {
+  const classId = context.localSymbols.get(className);
+
   for (const member of declaration.members) {
-    if (!ts.isMethodDeclaration(member) || !member.body || !member.name) {
-      continue;
+    if (ts.isMethodDeclaration(member) && member.body) {
+      const methodName = propertyNameToString(member.name);
+      const methodId = methodName ? context.methodsByQualifiedName.get(`${className}.${methodName}`) : undefined;
+
+      if (methodId) {
+        collectFunctionLikeFacts(context, methodId, member, member.body);
+        continue;
+      }
     }
 
-    const methodName = propertyNameToString(member.name);
-    const ownerId = methodName ? context.methodsByQualifiedName.get(`${className}.${methodName}`) : undefined;
+    const executableMember = classMemberExecutable(member);
 
-    if (ownerId) {
-      collectFunctionLikeFacts(context, ownerId, member, member.body);
+    if (classId && executableMember) {
+      collectExecutableFacts(context, classId, executableMember, { includeCalls: true });
     }
   }
+}
+
+function classMemberExecutable(member: ts.ClassElement): ts.Node | undefined {
+  if (ts.isPropertyDeclaration(member)) {
+    return member.initializer;
+  }
+
+  if (
+    ts.isConstructorDeclaration(member) ||
+    ts.isAccessor(member) ||
+    ts.isMethodDeclaration(member) ||
+    ts.isClassStaticBlockDeclaration(member)
+  ) {
+    return member.body;
+  }
+
+  return undefined;
 }
 
 function collectFunctionLikeFacts(
@@ -1892,7 +1916,7 @@ function collectExecutableFacts(
       });
     }
 
-    if (node !== root && isFunctionLikeNode(node)) {
+    if (node !== root && isDeclaredOwner(context, node)) {
       return;
     }
 
@@ -2900,6 +2924,16 @@ function isDefaultExport(node: ts.Node): boolean {
 
 function isFunctionLikeInitializer(node: ts.Expression): node is ts.ArrowFunction | ts.FunctionExpression {
   return ts.isArrowFunction(node) || ts.isFunctionExpression(node);
+}
+
+// Declared functions, methods and classes own their facts; anonymous callbacks belong to the enclosing owner.
+function isDeclaredOwner(context: AnalyzerContext, node: ts.Node): boolean {
+  if (!isFunctionLikeNode(node) && !ts.isClassLike(node)) {
+    return false;
+  }
+
+  const declaringVariable = ts.isVariableDeclaration(node.parent) ? node.parent : undefined;
+  return context.declarationIds.has(node) || (declaringVariable !== undefined && context.declarationIds.has(declaringVariable));
 }
 
 function isFunctionLikeNode(node: ts.Node): node is ts.FunctionLikeDeclaration {
