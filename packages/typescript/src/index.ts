@@ -355,6 +355,7 @@ interface AnalyzerContext {
   readonly projectMethodsByQualifiedName: Map<string, string>;
   readonly importRecords: ImportRecord[];
   readonly exportRecords: ExportRecord[];
+  readonly reexportSources: Map<string, AnalyzerContext>;
   readonly commonJsFunctions: CommonJsFunctionRecord[];
   readonly classExpressions: ClassExpressionRecord[];
 }
@@ -403,6 +404,7 @@ export const ECMASCRIPT_SOURCE_EXTENSIONS = [
 const NON_SOURCE_EXTENSIONS = [".json", ".css", ".scss", ".less", ".svg", ".png", ".jpg", ".wasm"] as const;
 export type SourceLanguage = "javascript" | "typescript";
 const MAX_INCREMENTAL_PROGRAMS = 1;
+const MAX_REEXPORT_HOPS = 8;
 const incrementalPrograms = new Map<string, ts.EmitAndSemanticDiagnosticsBuilderProgram>();
 
 export function sourceLanguageForPath(path: string | undefined): SourceLanguage {
@@ -564,6 +566,7 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
       projectMethodsByQualifiedName,
       importRecords: [],
       exportRecords: [],
+      reexportSources: new Map(),
       commonJsFunctions: [],
       classExpressions: [],
     };
@@ -592,11 +595,15 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
   const contextsByFile = new Map(contexts.map((context) => [context.relativeFile, context] as const));
 
   for (const context of contexts) {
+    resolveReexportSources(context, contextsByFile);
+  }
+
+  for (const context of contexts) {
     resolveImportedBindings(context, contextsByFile);
   }
 
   for (const context of contexts) {
-    resolveExports(context, contextsByFile);
+    resolveExports(context);
   }
 
   // CommonJS facades can re-export another module's callable default. Refresh
@@ -1658,7 +1665,8 @@ function resolveImportedBindings(
     }
 
     const bindings = record.model.namedBindings.map((binding): TypeScriptImportBinding => {
-      const targetId = targetContext?.localSymbols.get(binding.importedName) ?? record.model.targetId;
+      const targetId = (targetContext && resolveModuleMember(targetContext, binding.importedName, contextsByFile))
+        ?? record.model.targetId;
       context.importedIdentifiers.set(binding.localName, targetId);
       return { ...binding, targetId };
     });
@@ -1666,14 +1674,113 @@ function resolveImportedBindings(
   }
 }
 
-function resolveExports(
+function resolveReexportSources(
   context: AnalyzerContext,
   contextsByFile: ReadonlyMap<string, AnalyzerContext>,
 ): void {
+  for (const item of context.exports) {
+    const source = item.specifier ? resolveExportTargetContext(context, contextsByFile, item.specifier) : undefined;
+
+    if (source) {
+      context.reexportSources.set(item.id, source);
+    }
+  }
+}
+
+// undefined: the module does not export the name; null: ambiguous, outside the analyzed files or too deep.
+function resolveModuleMember(
+  context: AnalyzerContext,
+  name: string,
+  contextsByFile: ReadonlyMap<string, AnalyzerContext>,
+  hopsLeft = MAX_REEXPORT_HOPS,
+): string | null | undefined {
+  return context.localSymbols.get(name) ?? resolveExportedSymbol(context, name, contextsByFile, hopsLeft);
+}
+
+function resolveExportedSymbol(
+  context: AnalyzerContext,
+  name: string,
+  contextsByFile: ReadonlyMap<string, AnalyzerContext>,
+  hopsLeft: number,
+): string | null | undefined {
+  if (hopsLeft === 0) {
+    return null;
+  }
+
+  const namedExport = context.exports.find((item) => item.name === name && item.exportKind !== "star");
+
+  if (namedExport) {
+    return resolveNamedExport(context, namedExport, contextsByFile, hopsLeft);
+  }
+
+  return name === "default" ? undefined : resolveStarExports(context, name, contextsByFile, hopsLeft);
+}
+
+function resolveNamedExport(
+  context: AnalyzerContext,
+  namedExport: TypeScriptExport,
+  contextsByFile: ReadonlyMap<string, AnalyzerContext>,
+  hopsLeft: number,
+): string | null {
+  const localName = namedExport.localName ?? namedExport.name;
+
+  if (!namedExport.specifier) {
+    return context.localSymbols.get(localName) ?? resolveImportedName(context, localName, contextsByFile, hopsLeft - 1) ?? null;
+  }
+
+  const source = context.reexportSources.get(namedExport.id);
+
+  if (!source || namedExport.exportKind === "namespace") {
+    return null;
+  }
+
+  return resolveExportedSymbol(source, localName, contextsByFile, hopsLeft - 1) ?? null;
+}
+
+function resolveImportedName(
+  context: AnalyzerContext,
+  localName: string,
+  contextsByFile: ReadonlyMap<string, AnalyzerContext>,
+  hopsLeft: number,
+): string | null | undefined {
+  for (const record of context.importRecords) {
+    const binding = record.model.namedBindings.find((candidate) => candidate.localName === localName);
+
+    if (!binding) {
+      continue;
+    }
+
+    const source = record.model.targetFile ? contextsByFile.get(record.model.targetFile) : undefined;
+    return source ? resolveModuleMember(source, binding.importedName, contextsByFile, hopsLeft) : null;
+  }
+
+  return null;
+}
+
+function resolveStarExports(
+  context: AnalyzerContext,
+  name: string,
+  contextsByFile: ReadonlyMap<string, AnalyzerContext>,
+  hopsLeft: number,
+): string | null | undefined {
+  const declarationIds = context.exports
+    .filter((item) => item.exportKind === "star")
+    .map((item) => {
+      const source = context.reexportSources.get(item.id);
+      return source ? resolveExportedSymbol(source, name, contextsByFile, hopsLeft - 1) : null;
+    });
+
+  if (declarationIds.includes(null)) {
+    return null;
+  }
+
+  const distinctIds = new Set(declarationIds.filter((id) => id !== undefined));
+  return distinctIds.size > 1 ? null : distinctIds.values().next().value;
+}
+
+function resolveExports(context: AnalyzerContext): void {
   for (const record of context.exportRecords) {
-    const targetContext = record.model.specifier
-      ? resolveExportTargetContext(context, contextsByFile, record.model.specifier)
-      : context;
+    const targetContext = record.model.specifier ? context.reexportSources.get(record.model.id) : context;
     const targetId = record.model.targetId ?? resolveExportTarget(record.model, targetContext) ?? record.model.id;
     replaceExport(context, record.model.id, { ...record.model, targetId });
   }

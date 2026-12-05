@@ -33,7 +33,7 @@
     "access": "public"
   },
   "devDependencies": {
-    "@types/node": "^22.15.3",
+    "@types/node": "^22.20.7",
     "tsup": "^9.0.0",
     "typescript": "5.9.2",
     "vitest": "^5.1.0"
