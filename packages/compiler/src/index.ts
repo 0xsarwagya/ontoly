@@ -13,12 +13,16 @@ import type { SoftwareGraph } from "@0xsarwagya/ontoly-core";
 import { createCompilerContext, createCompilerInvocation, defineOntolyConfig } from "./context";
 import { compilerDiagnostic } from "./diagnostics";
 import { executeCompilerPipeline, createDefaultCompilerStages } from "./pipeline";
+import { detectSourceLanguages, gradeLanguageSupport } from "./languages";
 import { discoverRepository, pathExists } from "./repository";
 import type {
   BuildSoftwareGraphOptions,
   BuildSoftwareGraphResult,
   DoctorCheck,
+  DoctorReport,
+  LanguageInventory,
   OntolyConfig,
+  SourceLanguage,
   WatchHandle,
   WatchSoftwareGraphOptions,
 } from "./types";
@@ -134,20 +138,20 @@ export async function writeGraphArtifacts(
   return artifacts;
 }
 
-export async function doctorRepository(rootInput = process.cwd()): Promise<readonly DoctorCheck[]> {
+export async function doctorRepository(
+  rootInput: string,
+  sourceLanguages: readonly SourceLanguage[],
+): Promise<DoctorReport> {
   const discovery = await discoverRepository(rootInput);
   const graphDirectory = await findGraphArtifactDirectory(discovery.root);
   const graphPaths = getGraphArtifactPaths({
     root: discovery.root,
     directory: graphDirectory ?? DEFAULT_BUILD_OUTPUT_DIRECTORY,
   });
+  const languages = detectSourceLanguages(discovery.files, sourceLanguages);
 
-  return [
-    {
-      name: "package.json",
-      ok: Boolean(discovery.packageJsonPath),
-      message: discovery.packageJsonPath ?? "No package.json found.",
-    },
+  const checks = [
+    checkPackageJson(discovery.packageJsonPath, languages, sourceLanguages),
     {
       name: "source inventory",
       ok: discovery.files.length > 0,
@@ -159,6 +163,32 @@ export async function doctorRepository(rootInput = process.cwd()): Promise<reado
       message: graphPaths.graph,
     },
   ];
+
+  return { checks, languages, support: gradeLanguageSupport(languages) };
+}
+
+/** Only languages that list package.json as a manifest need one, and only when they have no manifest. */
+function checkPackageJson(
+  packageJsonPath: string | undefined,
+  languages: readonly LanguageInventory[],
+  sourceLanguages: readonly SourceLanguage[],
+): DoctorCheck {
+  if (packageJsonPath) {
+    return { name: "package.json", ok: true, message: packageJsonPath };
+  }
+
+  const packageJsonLanguages = new Set(
+    sourceLanguages.filter((source) => source.manifests.includes("package.json")).map((source) => source.language),
+  );
+  const isPackageJsonNeeded = languages.some(
+    (entry) => packageJsonLanguages.has(entry.language) && entry.manifest === null,
+  );
+
+  return {
+    name: "package.json",
+    ok: !isPackageJsonNeeded,
+    message: isPackageJsonNeeded ? "No package.json found." : "No package.json found; none of the sources needs one.",
+  };
 }
 
 export function watchSoftwareGraph(options: WatchSoftwareGraphOptions = {}): WatchHandle {
