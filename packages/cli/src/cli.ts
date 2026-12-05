@@ -1363,8 +1363,9 @@ async function exportCommand(cli: ParsedCli): Promise<void> {
 }
 
 async function mcpCommand(cli: ParsedCli): Promise<void> {
-  const graph = await loadOrBuildGraph(cli);
+  const { graph } = await loadGraphForReading(cli);
   const root = rootFromCli(cli);
+  const directory = await artifactDirectoryForCli(cli, root);
   const history = await loadHistoryArtifactNearGraph(cli, root);
   const runtime = createMcpRuntime(graph, { history });
 
@@ -1375,13 +1376,16 @@ async function mcpCommand(cli: ParsedCli): Promise<void> {
 
   // Searches and capabilities ask for the graph's semantic index on every request. Loading the persisted one
   // makes them all reuse it; if it can't be loaded, the first request builds it once.
-  await loadOrCreateSemanticIndex({ root: resolve(root), directory: await artifactDirectoryForCli(cli, root) }, graph).catch(() => undefined);
+  await loadOrCreateSemanticIndex({ root: resolve(root), directory }, graph).catch(() => undefined);
 
   process.stderr.write("info    Ontoly MCP runtime started. Send one JSON request per line.\n");
 
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     if (line.trim()) {
-      process.stdout.write(`${JSON.stringify(executeMcpRequestLine(runtime, line))}\n`);
+      // Checked per request: sources change while the server runs, and the graph file's mtime does not show it.
+      const freshness = checkGraphFreshness(root, directory);
+      const response = executeMcpRequestLine(runtime, line);
+      process.stdout.write(`${JSON.stringify(withGraphFreshness(response, await freshness))}\n`);
     }
   }
 }

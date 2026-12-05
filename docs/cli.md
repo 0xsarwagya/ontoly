@@ -132,7 +132,8 @@ ontoly-output/
 `sources.json` records the sha256, size and mtime of every source file and the
 Git HEAD the graph was built from. Read commands compare it with the work tree
 and warn on stderr when files changed, were added or were removed since the
-build; with `--json` they add a `graphFreshness` object.
+build; with `--json` they add a `graphFreshness` object. `ontoly mcp` adds it to
+every response and checks the work tree again for each request.
 
 Use `ontoly build . --output .ontoly` when you only want the compact cache-style
 graph artifacts. Use `ontoly build . --output .ontoly --bundle` when you want

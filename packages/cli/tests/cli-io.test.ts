@@ -1,7 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -33,6 +34,24 @@ describe.skipIf(!existsSync(cli))("CLI input handling", () => {
     const result = spawnSync(process.execPath, [cli, "query", "find", "helper", "--json"], { cwd, encoding: "utf8" });
 
     expect(JSON.parse(String(result.stdout)).graphFreshness).toMatchObject({ isStale: true, changedFiles: 1 });
+  });
+
+  it("re-checks graph freshness on each MCP request", async () => {
+    const cwd = repositoryWithOneFunction();
+    spawnSync(process.execPath, [cli, "build", "."], { cwd, encoding: "utf8" });
+    const server = spawn(process.execPath, [cli, "mcp"], { cwd });
+    const responses = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
+    const requestIsStale = async (): Promise<unknown> => {
+      server.stdin.write("{\"capability\":\"GraphStatistics\"}\n");
+      return JSON.parse(String((await responses.next()).value)).graphFreshness.isStale;
+    };
+
+    const beforeEdit = await requestIsStale();
+    writeFileSync(join(cwd, "index.ts"), "export function helper(): string {\n  return \"changed\";\n}\n");
+    const afterEdit = await requestIsStale();
+    server.stdin.end();
+
+    expect([beforeEdit, afterEdit]).toEqual([false, true]);
   });
 
   it("answers an MCP request that has no trailing newline", () => {
