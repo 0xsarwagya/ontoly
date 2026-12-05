@@ -11,7 +11,7 @@ describe("doctorRepository", () => {
     await mkdir(join(root, "ontoly-output"), { recursive: true });
     await writeFile(join(root, "ontoly-output", "SoftwareGraph.json"), "{}", "utf8");
 
-    const graph = (await doctorRepository(root)).find((check) => check.name === "graph artifacts");
+    const graph = (await doctorRepository(root, [])).checks.find((check) => check.name === "graph artifacts");
 
     expect(graph?.ok).toBe(true);
     expect(graph?.message).toBe(join(root, "ontoly-output", "SoftwareGraph.json"));
@@ -21,7 +21,7 @@ describe("doctorRepository", () => {
     const root = await mkdtemp(join(tmpdir(), "ontoly-doctor-missing-"));
     await writeFile(join(root, "package.json"), JSON.stringify({ name: "fixture" }), "utf8");
 
-    const graph = (await doctorRepository(root)).find((check) => check.name === "graph artifacts");
+    const graph = (await doctorRepository(root, [])).checks.find((check) => check.name === "graph artifacts");
 
     expect(graph?.ok).toBe(false);
     expect(graph?.message).toBe(join(root, "ontoly-output", "SoftwareGraph.json"));

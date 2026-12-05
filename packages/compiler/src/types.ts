@@ -313,6 +313,29 @@ export interface DoctorCheck {
   readonly message: string;
 }
 
+export interface SourceLanguage {
+  readonly language: string;
+  readonly extensions: readonly string[];
+  /** File names that mark a project in this language; `*` matches any characters. */
+  readonly manifests: readonly string[];
+  readonly isSupported: boolean;
+}
+
+export interface LanguageInventory {
+  readonly language: string;
+  readonly files: number;
+  readonly isSupported: boolean;
+  readonly manifest: string | null;
+}
+
+export type LanguageSupport = "supported" | "partial" | "none";
+
+export interface DoctorReport {
+  readonly checks: readonly DoctorCheck[];
+  readonly languages: readonly LanguageInventory[];
+  readonly support: LanguageSupport;
+}
+
 export interface DiagnosticSink {
   readonly add: (diagnostic: SoftwareGraphDiagnostic) => SoftwareGraphDiagnostic;
   readonly list: () => readonly SoftwareGraphDiagnostic[];

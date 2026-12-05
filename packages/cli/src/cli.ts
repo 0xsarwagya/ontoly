@@ -40,6 +40,9 @@ import {
   type CompilerCacheView,
   type CompilerPass,
   type CompilerProgressListener,
+  type DoctorCheck,
+  type LanguageInventory,
+  type LanguageSupport,
 } from "@0xsarwagya/ontoly-compiler";
 import {
   compareCodeUnits,
@@ -1304,12 +1307,13 @@ async function queryCommand(cli: ParsedCli): Promise<void> {
 
 async function doctorCommand(cli: ParsedCli): Promise<void> {
   const root = rootFromCli(cli);
-  const checks = await doctorRepository(root);
-  const recommendations = doctorRecommendations(checks);
+  const { SOURCE_LANGUAGES } = await import("./languages");
+  const { checks, languages, support } = await doctorRepository(root, SOURCE_LANGUAGES);
+  const recommendations = doctorRecommendations(checks, support);
   const ok = checks.every((check) => check.ok);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify({ checks, recommendations }, null, 2));
+    logger.write(JSON.stringify({ checks, recommendations, languages, support }, null, 2));
     process.exitCode = ok ? 0 : 1;
     return;
   }
@@ -1321,6 +1325,12 @@ async function doctorCommand(cli: ParsedCli): Promise<void> {
       logger.warning(`${check.name}: ${check.message}`);
     }
   }
+
+  logger.write("");
+  for (const entry of languages) {
+    logger.write(formatLanguageInventory(entry));
+  }
+  logger.write(`Language support: ${support}`);
 
   if (recommendations.length > 0) {
     logger.write("");
@@ -5247,9 +5257,13 @@ function formatCounts(values: readonly string[]): string {
   return summary ? ` (${summary})` : "";
 }
 
-function doctorRecommendations(
-  checks: Awaited<ReturnType<typeof doctorRepository>>,
-): readonly string[] {
+function formatLanguageInventory(entry: LanguageInventory): string {
+  const supportLabel = entry.isSupported ? "supported" : "not supported";
+  const manifest = entry.manifest ? `, manifest ${entry.manifest}` : "";
+  return `${entry.language}: ${entry.files} files, ${supportLabel}${manifest}`;
+}
+
+function doctorRecommendations(checks: readonly DoctorCheck[], support: LanguageSupport): readonly string[] {
   const recommendations: string[] = [];
   const byName = new Map(checks.map((check) => [check.name, check]));
 
@@ -5257,8 +5271,8 @@ function doctorRecommendations(
     recommendations.push("Add a package.json at the repository root or run ontoly from the project directory.");
   }
 
-  if (byName.get("source inventory")?.ok === false) {
-    recommendations.push("Add TypeScript or JavaScript source files before building a Software Graph.");
+  if (support === "none") {
+    recommendations.push("Add TypeScript, JavaScript, Python or Go source files before building a Software Graph.");
   }
 
   if (byName.get("graph artifacts")?.ok === false) {
@@ -5860,7 +5874,7 @@ function commandHelp(): Record<string, CommandHelp> {
     },
     doctor: {
       title: "ontoly doctor",
-      description: "Check repository readiness and print actionable recommendations.",
+      description: "Check repository readiness, grade language support and print actionable recommendations.",
       usage: ["ontoly doctor [root] [--json]"],
       options: ["--json         Print JSON."],
       examples: ["ontoly doctor", "ontoly doctor examples/basic --json"],
