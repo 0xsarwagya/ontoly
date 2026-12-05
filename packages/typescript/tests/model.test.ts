@@ -181,23 +181,23 @@ describe("typescript call owners", () => {
     project = analyzeTypeScriptProject({ root: await createCallbackFixture(), files: ["src/checkout.ts"] });
   });
 
-  const callTarget = (ownerId: string, expression: string) =>
+  const findCallTarget = (ownerId: string, expression: string) =>
     project.calls.find((call) => call.ownerId === ownerId && call.expression === expression)?.targetId;
 
   it("attributes calls inside an arrow callback to the enclosing method", () => {
-    expect(callTarget("method:src/checkout.ts:Checkout.schedule", "this.flush")).toBe("method:src/checkout.ts:Checkout.flush");
+    expect(findCallTarget("method:src/checkout.ts:Checkout.schedule", "this.flush")).toBe("method:src/checkout.ts:Checkout.flush");
   });
 
   it("attributes calls inside a map callback to the enclosing method", () => {
-    expect(callTarget("method:src/checkout.ts:Checkout.settle", "this.ledger.record")).toBe("method:src/checkout.ts:Ledger.record");
+    expect(findCallTarget("method:src/checkout.ts:Checkout.settle", "this.ledger.record")).toBe("method:src/checkout.ts:Ledger.record");
   });
 
   it("attributes constructor calls to the class", () => {
-    expect(callTarget("class:src/checkout.ts:Checkout", "this.ledger.open")).toBe("method:src/checkout.ts:Ledger.open");
+    expect(findCallTarget("class:src/checkout.ts:Checkout", "this.ledger.open")).toBe("method:src/checkout.ts:Ledger.open");
   });
 
   it("attributes getter calls to the class", () => {
-    expect(callTarget("class:src/checkout.ts:Checkout", "this.count")).toBe("method:src/checkout.ts:Checkout.count");
+    expect(findCallTarget("class:src/checkout.ts:Checkout", "this.count")).toBe("method:src/checkout.ts:Checkout.count");
   });
 
   it("keeps a declared function's calls out of the module", () => {

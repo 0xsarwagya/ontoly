@@ -1796,15 +1796,15 @@ function collectClassMethodCalls(
       }
     }
 
-    const executableMember = classMemberExecutable(member);
+    const executableBody = findExecutableBody(member);
 
-    if (classId && executableMember) {
-      collectExecutableFacts(context, classId, executableMember, { includeCalls: true });
+    if (classId && executableBody) {
+      collectExecutableFacts(context, classId, executableBody, { includeCalls: true });
     }
   }
 }
 
-function classMemberExecutable(member: ts.ClassElement): ts.Node | undefined {
+function findExecutableBody(member: ts.ClassElement): ts.Node | undefined {
   if (ts.isPropertyDeclaration(member)) {
     return member.initializer;
   }
