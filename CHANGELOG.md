@@ -6,6 +6,7 @@ All notable Ontoly changes are tracked here.
 
 ### Added
 
+- **`--json` output names the Ontoly version and schema that produced it.** No output carried a version, so a consumer could not tell when a shape changed. Every object printed with `--json` or `--format json`, and every `ontoly mcp` response, now adds `ontolyVersion` (the CLI version) and `schemaVersion` (`1.0.0`). Additive changes keep the schema's major version; breaking changes bump it. No existing field moved or changed. `ontoly skills validate --global --json` and `ontoly mcp --list` print arrays and stay unversioned. See "JSON Output" in `docs/cli.md`.
 - **`ontoly doctor` reports languages and a support grade.** It counted every file and expected a `package.json`, so a Python or Go repository failed with "No package.json found" and was told to add one. Doctor now counts source files per language, finds each language's manifest, and grades the repository `supported`, `partial` or `none`. `--json` gains `languages` (`language`, `files`, `isSupported`, `manifest`) and `support` beside `checks` and `recommendations`; the human output prints one line per language and the grade.
   - A missing `package.json` fails only when there are JavaScript or TypeScript sources and no `package.json`, `tsconfig.json` or `jsconfig.json`.
   - Java, Kotlin, Scala, C#, C, C++, Rust, Ruby, PHP, Swift and Dart files are counted as unsupported; config, markup and data files are ignored.
