@@ -1218,6 +1218,11 @@ exports[`software graph snapshots > produces a deterministic graph for the basic
       "file": "src/index.ts",
       "id": "mod:src/index.ts",
       "metadata": {
+        "callSites": {
+          "candidates": 1,
+          "resolved": 1,
+          "unresolved": [],
+        },
         "extension": ".ts",
         "language": "typescript",
         "provenance": {
@@ -1241,6 +1246,11 @@ exports[`software graph snapshots > produces a deterministic graph for the basic
       "file": "src/service.ts",
       "id": "mod:src/service.ts",
       "metadata": {
+        "callSites": {
+          "candidates": 1,
+          "resolved": 1,
+          "unresolved": [],
+        },
         "extension": ".ts",
         "language": "typescript",
         "provenance": {
