@@ -106,6 +106,8 @@ export interface SoftwareGraphRepository {
   readonly name: string;
   readonly packageManager?: string | undefined;
   readonly packageName?: string | undefined;
+  /** Repository-specific test locations from `ontoly.config`, on top of the built-in test file names. */
+  readonly testPaths?: readonly string[] | undefined;
 }
 
 export interface SoftwareGraphNode {
@@ -574,6 +576,7 @@ export function getEdge(graph: SoftwareGraph, id: string): SoftwareGraphEdge | u
 
 export * from "./call-sites";
 export * from "./semantic-index";
+export * from "./test-files";
 
 function normalizeNode(node: SoftwareGraphNode): SoftwareGraphNode {
   const normalized: SoftwareGraphNode = {

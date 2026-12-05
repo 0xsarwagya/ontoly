@@ -15,7 +15,10 @@ import {
   createSemanticIndex,
   findFeature,
   hasExactName,
+  isTestFile,
+  isTestQuery,
   resolveIntent,
+  TEST_FILE_DEMOTION,
   type SemanticIndex,
   type SemanticSearchResult,
 } from "@0xsarwagya/ontoly-core";
@@ -2115,7 +2118,7 @@ function evidenceNodeScore(
   const localityWeight = isRepositoryLocalNode(node) ? 70 : -120;
   const dtoWeight = /\bdto\b|dto$|schema|request|response|payload/i.test(`${node.name} ${node.file ?? ""}`) && isRepositoryLocalNode(node) ? 34 : 0;
   const mapperWeight = /\bmapper\b|mapper$/i.test(`${node.name} ${node.file ?? ""}`) && isRepositoryLocalNode(node) ? 24 : 0;
-  const testWeight = /(^|[/.])(test|tests|spec|__tests__)([/.]|$)|\.(test|spec)\./i.test(node.file ?? "") ? 20 : 0;
+  const testPenalty = isTestFile(node.file, context.graph.repository.testPaths) && !isTestQuery(terms.join(" ")) ? TEST_FILE_DEMOTION : 0;
   const featureWeight = /module|feature|controller|service|repository|threshold|configuration/i.test(`${node.id} ${node.name}`) && isRepositoryLocalNode(node) ? 26 : 0;
   const frameworkPenalty = isExternalFrameworkNode(node) ? 220 : 0;
   const utilityPenalty = /(^|[/.])(utils?|helpers?|common|shared)([/.]|$)|util(ity)?$/i.test(`${node.name} ${node.file ?? ""}`) ? 34 : 0;
@@ -2123,7 +2126,7 @@ function evidenceNodeScore(
   const coverageWeight = Math.round(coverage.ratio * 150);
   const missingPenalty = coverage.missing.length * 55;
   const featurePenalty = semanticFeaturePenalty(node, terms);
-  return semanticWeight + seedWeight + typeWeight + matchWeight + degreeWeight + localityWeight + dtoWeight + mapperWeight + testWeight + featureWeight + coverageWeight - frameworkPenalty - utilityPenalty - missingPenalty - featurePenalty;
+  return semanticWeight + seedWeight + typeWeight + matchWeight + degreeWeight + localityWeight + dtoWeight + mapperWeight + featureWeight + coverageWeight - frameworkPenalty - utilityPenalty - missingPenalty - featurePenalty - testPenalty;
 }
 
 function rankSeedNodes(

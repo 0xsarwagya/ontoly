@@ -50,6 +50,13 @@ Every score is explainable. Candidates include score factors such as exact
 symbol match, exact alias match, token overlap, relationship context, graph
 importance, and architecture layer.
 
+Entities from test files lose 80 points (`test-file-demotion`), so a source
+entity wins a tie or near tie with a test. Queries that ask for tests (`test`,
+`tests`, `spec`, `e2e`, or a name like `device.service.spec.ts`) skip the
+demotion. A test file is named like `*.spec.ts` or `*.test.ts`, sits in a
+`test`, `tests`, `spec` or `__tests__` directory, or falls under a `testPaths`
+entry in `ontoly.config`.
+
 ## Validation
 
 The permanent search validation corpus lives in `validation/search`.

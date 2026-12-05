@@ -51,6 +51,7 @@ export function resolveOntolyConfig(config: OntolyConfig): ResolvedOntolyConfig 
     ...config,
     include: config.include ?? [],
     exclude: config.exclude ?? [],
+    testPaths: config.testPaths ?? [],
     plugins: config.plugins ?? [],
     parsers: config.parsers ?? {},
   };
@@ -104,6 +105,7 @@ export async function createCompilerContext(input: {
     {
       packageName: discovery.packageName,
       packageManager: discovery.packageManager,
+      testPaths: config.testPaths.length > 0 ? [...new Set(config.testPaths)].sort() : undefined,
     },
   );
 

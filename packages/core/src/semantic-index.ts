@@ -12,8 +12,9 @@ import {
   type SoftwareGraphNode,
 } from "./index";
 import { CALL_SITES_METADATA_KEY } from "./call-sites";
+import { isTestFile, isTestQuery, TEST_FILE_DEMOTION } from "./test-files";
 
-export const SEMANTIC_INDEX_VERSION = "1.0.1";
+export const SEMANTIC_INDEX_VERSION = "1.1.0";
 
 export type SearchCategory =
   | "concept"
@@ -53,6 +54,7 @@ export interface SemanticIndexEntry {
   readonly importance: number;
   readonly usageFrequency: number;
   readonly architectureLayer: string;
+  readonly isTest?: boolean | undefined;
 }
 
 export interface RepositoryVocabularyTerm {
@@ -685,8 +687,9 @@ function createEntry(
   const neighborNodes = neighbors.map((id) => nodeById.get(id)).filter(isNode);
   const parentChain = parentChainFor(node, nodeById, incomingEdges);
   const aliasSource = aliasSourceValues(graph, node, neighborNodes, parentChain);
-  const aliases = generateAliases(aliasSource, node);
-  const keywords = generateKeywords(aliasSource, node);
+  const testPaths = graph.repository.testPaths;
+  const aliases = generateAliases(aliasSource, node, testPaths);
+  const keywords = generateKeywords(aliasSource, node, testPaths);
   const degree = incomingEdges.length + outgoingEdges.length;
 
   return withOptionalProperties({
@@ -716,6 +719,7 @@ function createEntry(
     folderPath: node.file ? folderPath(node.file) : undefined,
     documentation: deterministicDocumentation(node.metadata),
     comments: deterministicComments(node.metadata),
+    isTest: isTestFile(node.file, testPaths) || undefined,
   });
 }
 
@@ -743,7 +747,11 @@ function aliasSourceValues(
   ].filter(Boolean)).slice(0, SEMANTIC_ALIAS_SOURCE_LIMIT);
 }
 
-function generateAliases(values: readonly string[], node: SoftwareGraphNode): readonly string[] {
+function generateAliases(
+  values: readonly string[],
+  node: SoftwareGraphNode,
+  testPaths: readonly string[] | undefined,
+): readonly string[] {
   const aliases = new Set<string>();
   const primaryTokens = new Set(tokenize(node.name));
   for (const value of values) {
@@ -787,7 +795,7 @@ function generateAliases(values: readonly string[], node: SoftwareGraphNode): re
     aliases.add("contract");
     aliases.add("payload");
   }
-  if (isTestNode(node)) {
+  if (isTestFile(node.file, testPaths)) {
     aliases.add("test");
     aliases.add("spec");
     aliases.add("coverage");
@@ -810,7 +818,11 @@ function generateAliases(values: readonly string[], node: SoftwareGraphNode): re
   return kept;
 }
 
-function generateKeywords(values: readonly string[], node: SoftwareGraphNode): readonly string[] {
+function generateKeywords(
+  values: readonly string[],
+  node: SoftwareGraphNode,
+  testPaths: readonly string[] | undefined,
+): readonly string[] {
   const keywords = new Set<string>();
   for (const value of values) {
     for (const token of tokenize(value)) {
@@ -830,7 +842,7 @@ function generateKeywords(values: readonly string[], node: SoftwareGraphNode): r
     keywords.add("contract");
     keywords.add("payload");
   }
-  if (isTestNode(node)) {
+  if (isTestFile(node.file, testPaths)) {
     keywords.add("test");
     keywords.add("spec");
   }
@@ -1178,10 +1190,13 @@ function scoreEntry(entry: SemanticIndexEntry, intent: NormalizedIntent, categor
   addScore(reasons, "repository-locality", repositoryLocalityBoost(entry), repositoryLocalityEvidence(entry));
 
   const penalty = repositoryRankingPenalty(entry) + queryCoverage.missing.length * 120 + semanticFeaturePenalty(entry, intent);
-  const score = Math.max(0, reasons.reduce((total, reason) => total + reason.score, 0) - penalty);
-  const returnedReasons = penalty > 0
-    ? [...reasons, { factor: "repository-noise-demotion", score: -penalty, evidence: repositoryNoiseEvidence(entry, queryCoverage.missing) }]
-    : reasons;
+  const testDemotion = entry.isTest && !isTestQuery(intent.raw) ? TEST_FILE_DEMOTION : 0;
+  const score = Math.max(0, reasons.reduce((total, reason) => total + reason.score, 0) - penalty - testDemotion);
+  const returnedReasons = [
+    ...reasons,
+    ...(penalty > 0 ? [{ factor: "repository-noise-demotion", score: -penalty, evidence: repositoryNoiseEvidence(entry, queryCoverage.missing) }] : []),
+    ...(testDemotion > 0 ? [{ factor: "test-file-demotion", score: -testDemotion, evidence: `${entry.filePath ?? entry.displayName} is a test file` }] : []),
+  ];
   return {
     nodeId: entry.stableId,
     stableId: entry.stableId,
@@ -1660,9 +1675,6 @@ function repositoryLocalityBoost(entry: SemanticIndexEntry): number {
   if (isFeatureModuleEntry(entry)) {
     score += 22;
   }
-  if (isTestEntry(entry)) {
-    score += 28;
-  }
   return score;
 }
 
@@ -1743,17 +1755,12 @@ function isPreferredRepositorySeedEntry(entry: SemanticIndexEntry): boolean {
     ["Service", "Controller", "Repository", "Method", "Route", "Operation", "Configuration", "EnvironmentVariable", "Guard", "Permission", "Middleware"].includes(entry.kind) ||
     isDtoLikeEntry(entry) ||
     isFeatureModuleEntry(entry) ||
-    isTestEntry(entry) ||
     isMapperEntry(entry)
   );
 }
 
 function isMapperEntry(entry: SemanticIndexEntry): boolean {
   return isRepositoryLocalEntry(entry) && /\bmapper\b|mapper$/i.test(`${entry.displayName} ${entry.filePath ?? ""}`);
-}
-
-function isTestEntry(entry: SemanticIndexEntry): boolean {
-  return /(^|[/.])(test|tests|spec|__tests__)([/.]|$)|\.(test|spec)\./i.test(`${entry.filePath ?? ""} ${entry.displayName}`);
 }
 
 function isExternalOrFrameworkEntry(entry: SemanticIndexEntry): boolean {
@@ -1984,10 +1991,6 @@ function aliasesForNodeType(type: NodeType): readonly string[] {
 function isDtoLikeNode(node: SoftwareGraphNode): boolean {
   const text = `${node.name} ${node.file ?? ""}`;
   return ["Model", "Interface", "TypeAlias", "Class"].includes(node.type) && /\bdto\b|dto$|data transfer|payload|request|response/i.test(text);
-}
-
-function isTestNode(node: SoftwareGraphNode): boolean {
-  return /(^|[/.])(test|tests|spec|__tests__)([/.]|$)|\.(test|spec)\./i.test(`${node.file ?? ""} ${node.name}`);
 }
 
 function isFeatureModuleNode(node: SoftwareGraphNode): boolean {

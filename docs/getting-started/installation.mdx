@@ -60,6 +60,7 @@ import type { OntolyConfig } from "@0xsarwagya/ontoly-cli";
 export default {
   outputDir: ".ontoly",
   exclude: ["Pods", "apps/agent/.eve"],
+  testPaths: ["qa"],
   parsers: {
     typescript: true,   // JS + TS + JSX + TSX
     python: true,       // .py
@@ -75,6 +76,9 @@ import keeps it loadable when the CLI is installed globally, and a TypeScript co
 Inside a Git work tree, Ontoly indexes what Git does: tracked files, plus untracked files that are
 not ignored. Nested repositories, such as worktrees checked out inside the tree, are skipped.
 `exclude` skips more: a bare name skips every directory of that name, a path skips that subtree.
+`testPaths` marks where tests live beyond the usual names (`*.spec.ts`, `tests/`, ...), matched the
+same way. Test files stay in the graph, so `impact` and `query callers` still show them, but search
+ranks them below source entities and `coverage` leaves them out.
 
 Ontoly keeps generated graph artifacts local to the repository. Both
 `ontoly-output/` and `.ontoly/` are safe to gitignore.

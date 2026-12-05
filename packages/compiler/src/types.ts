@@ -66,6 +66,8 @@ export interface OntolyConfig {
    *   that subtree.
    */
   readonly exclude?: readonly string[] | undefined;
+  /** Test locations the built-in names miss, e.g. `"qa"`, matched like `exclude`: ranked lower, left out of coverage. */
+  readonly testPaths?: readonly string[] | undefined;
   readonly plugins?: readonly string[] | undefined;
   readonly parsers?: Record<string, boolean> | undefined;
   /** Bounded concurrency for independent compiler work. */
@@ -85,6 +87,7 @@ export interface OntolyConfig {
 export interface ResolvedOntolyConfig extends OntolyConfig {
   readonly include: readonly string[];
   readonly exclude: readonly string[];
+  readonly testPaths: readonly string[];
   readonly plugins: readonly string[];
   readonly parsers: Record<string, boolean>;
 }
