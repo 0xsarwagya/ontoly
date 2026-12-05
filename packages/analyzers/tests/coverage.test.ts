@@ -66,6 +66,32 @@ describe("semantic coverage analyzer", () => {
   });
 });
 
+describe("call resolution coverage", () => {
+  const graph = graphFrom({
+    nodes: [
+      node("mod:src/orders.ts", "Module", "src/orders.ts", {
+        language: "typescript",
+        callSites: { candidates: 4, resolved: 3, unresolved: [{ line: 7, callee: "this.store.save" }] },
+      }),
+      node("script:jobs/run.py", "Script", "jobs/run.py", {
+        language: "python",
+        callSites: { candidates: 2, resolved: 2, unresolved: [] },
+      }),
+    ],
+    edges: [],
+  });
+  const report = analyzeSemanticCoverage(graph);
+  const callsMetric = (id: string) => report.metrics.find((metric) => metric.id === id);
+
+  it("counts resolved call sites per language", () => {
+    expect(callsMetric("callsTypeScript")?.coverage).toBe(75);
+  });
+
+  it("lists unresolved call sites as file:line callee", () => {
+    expect(callsMetric("callsTypeScript")?.missingEntities).toEqual(["src/orders.ts:7 this.store.save"]);
+  });
+});
+
 function graphFrom(input: {
   readonly nodes: readonly SoftwareGraphNode[];
   readonly edges: readonly SoftwareGraphEdge[];

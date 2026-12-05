@@ -572,6 +572,7 @@ export function getEdge(graph: SoftwareGraph, id: string): SoftwareGraphEdge | u
   return graph.edges.find((edge) => edge.id === id);
 }
 
+export * from "./call-sites";
 export * from "./semantic-index";
 
 function normalizeNode(node: SoftwareGraphNode): SoftwareGraphNode {

@@ -5,7 +5,7 @@ import type {
   SoftwareGraphEdge,
   SoftwareGraphNode,
 } from "@0xsarwagya/ontoly-core";
-import { compareCodeUnits } from "@0xsarwagya/ontoly-core";
+import { CALL_SITES_METADATA_KEY, compareCodeUnits } from "@0xsarwagya/ontoly-core";
 
 export type TraversalDirection = "inbound" | "outbound" | "both";
 export type TraversalStrategy = "breadth-first" | "depth-first";
@@ -1339,6 +1339,7 @@ function metadataSearchText(value: unknown): string {
 
   if (typeof value === "object") {
     return Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => key !== CALL_SITES_METADATA_KEY)
       .map(([key, entry]) => `${key} ${metadataSearchText(entry)}`)
       .join(" ");
   }
