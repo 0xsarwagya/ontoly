@@ -322,7 +322,7 @@ function readSource(input: AnalyzeGoProjectInput, filePath: string): string | un
 
 // Module paths of the go.mod files above the analyzed files; imports under them are repository packages.
 function readModulePaths(input: AnalyzeGoProjectInput, files: readonly GoSourceFile[]): readonly string[] {
-  const directories = new Set(files.flatMap((file) => ancestorDirectories(file.file)));
+  const directories = new Set(files.flatMap((file) => listAncestorDirectories(file.file)));
   const modulePaths = [...directories].flatMap((directory) => {
     const goMod = readSource(input, posix.join(directory, "go.mod"));
     const modulePath = goMod === undefined ? undefined : /^\s*module\s+"?([^"\s]+)"?/m.exec(goMod)?.[1];
@@ -331,7 +331,7 @@ function readModulePaths(input: AnalyzeGoProjectInput, files: readonly GoSourceF
   return [...new Set(modulePaths)].sort(compareCodeUnits);
 }
 
-function ancestorDirectories(file: string): readonly string[] {
+function listAncestorDirectories(file: string): readonly string[] {
   const directories: string[] = [];
   let directory = posix.dirname(file);
   while (directory !== ".") {
