@@ -66,6 +66,12 @@ describe("test files in search", () => {
     expect(topFile(graph, "build device bundle")).toBe("src/device/bundle.ts");
   });
 
+  it("ranks a source function first among exact identifier matches", () => {
+    const graph = graphWith(["src/device/bundle.spec.ts", "src/device/bundle.ts"]);
+
+    expect(topFile(graph, "buildDeviceBundle")).toBe("src/device/bundle.ts");
+  });
+
   it("does not demote a test when the query asks for tests", () => {
     const index = createSemanticIndex(graphWith(["src/device/bundle.spec.ts"]));
     const factors = findConcept(index, "build device bundle spec").candidates[0]?.reasons.map((reason) => reason.factor);
