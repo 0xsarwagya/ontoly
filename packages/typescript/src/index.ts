@@ -1785,21 +1785,45 @@ function collectClassMethodCalls(
 ): void {
   const classId = context.localSymbols.get(className);
 
-  for (const member of declaration.members) {
-    if (ts.isMethodDeclaration(member) && member.body) {
-      const methodName = propertyNameToString(member.name);
-      const methodId = methodName ? context.methodsByQualifiedName.get(`${className}.${methodName}`) : undefined;
+  if (classId) {
+    collectDecoratorArgumentFacts(context, classId, declaration);
+  }
 
-      if (methodId) {
-        collectFunctionLikeFacts(context, methodId, member, member.body);
-        continue;
-      }
+  for (const member of declaration.members) {
+    const methodName = ts.isMethodDeclaration(member) ? propertyNameToString(member.name) : undefined;
+    const methodId = methodName ? context.methodsByQualifiedName.get(`${className}.${methodName}`) : undefined;
+    const memberOwnerId = methodId ?? classId;
+
+    if (memberOwnerId) {
+      collectDecoratorArgumentFacts(context, memberOwnerId, member);
+    }
+
+    if (methodId && ts.isMethodDeclaration(member) && member.body) {
+      collectFunctionLikeFacts(context, methodId, member, member.body);
+      continue;
     }
 
     const executableBody = findExecutableBody(member);
 
     if (classId && executableBody) {
       collectExecutableFacts(context, classId, executableBody, { includeCalls: true });
+    }
+  }
+}
+
+// Decorator arguments run on behalf of what they decorate, e.g. a permission callback on a route method.
+function collectDecoratorArgumentFacts(context: AnalyzerContext, ownerId: string, node: ts.Node): void {
+  const decoratedNodes = [node, ...(ts.isFunctionLike(node) ? node.parameters : [])];
+
+  for (const decoratedNode of decoratedNodes) {
+    const decorators = ts.canHaveDecorators(decoratedNode) ? ts.getDecorators(decoratedNode) ?? [] : [];
+
+    for (const decorator of decorators) {
+      const decoratorArguments = ts.isCallExpression(decorator.expression) ? decorator.expression.arguments : [];
+
+      for (const argument of decoratorArguments) {
+        collectExecutableFacts(context, ownerId, argument, { includeCalls: true });
+      }
     }
   }
 }
@@ -2102,7 +2126,9 @@ function resolveCallTarget(
     return undefined;
   }
 
-  const local = context.localSymbols.get(callee) ?? context.importedIdentifiers.get(callee);
+  // `this.run()` displays as `run`; it must not match a module-level `run`.
+  const isReceiverDropped = ts.isPropertyAccessExpression(expression) && !callee.includes(".");
+  const local = isReceiverDropped ? undefined : context.localSymbols.get(callee) ?? context.importedIdentifiers.get(callee);
 
   if (local) {
     return local;
@@ -2123,8 +2149,12 @@ function resolveCallTarget(
       }
     }
 
-    if (receiverType) {
-      return context.projectMethodsByQualifiedName.get(`${receiverType}.${methodName}`);
+    const receiverMethodId = receiverType
+      ? context.projectMethodsByQualifiedName.get(`${receiverType}.${methodName}`)
+      : undefined;
+
+    if (receiverMethodId) {
+      return receiverMethodId;
     }
   }
 
@@ -2134,32 +2164,12 @@ function resolveCallTarget(
 }
 
 function resolveCallTargetBySymbol(context: AnalyzerContext, expression: ts.Expression): string | undefined {
-  if (!isThisOrSuperPropertyAccess(expression)) {
+  if (!ts.isPropertyAccessExpression(expression)) {
     return undefined;
   }
 
   const symbol = symbolForCallExpression(context, expression);
   return symbol ? resolveSymbolTarget(context, symbol) : undefined;
-}
-
-function isThisOrSuperPropertyAccess(expression: ts.Expression): boolean {
-  if (!ts.isPropertyAccessExpression(expression)) {
-    return false;
-  }
-
-  return isThisOrSuperRoot(expression.expression);
-}
-
-function isThisOrSuperRoot(expression: ts.Expression): boolean {
-  if (expression.kind === ts.SyntaxKind.ThisKeyword || expression.kind === ts.SyntaxKind.SuperKeyword) {
-    return true;
-  }
-
-  if (ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression)) {
-    return isThisOrSuperRoot(expression.expression);
-  }
-
-  return false;
 }
 
 function symbolForCallExpression(context: AnalyzerContext, expression: ts.Expression): ts.Symbol | undefined {
