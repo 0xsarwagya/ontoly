@@ -77,7 +77,7 @@ describe("ontoly output bundle", () => {
       readonly graph: { readonly hash: string };
       readonly artifacts: { readonly html: readonly string[]; readonly communities: readonly string[] };
     };
-    expect(manifest.version).toBe("2.0.0");
+    expect(manifest.version).toBe("2.1.0");
     expect(manifest.repository.source).toBe("remote");
     expect(manifest.repository.remote).toBe("https://github.com/example/bundle-fixture.git");
     expect(manifest.graph.hash).toBe(graph.metadata.deterministicHash);

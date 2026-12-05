@@ -13,12 +13,22 @@ import type { SoftwareGraph } from "@0xsarwagya/ontoly-core";
 import { createCompilerContext, createCompilerInvocation, defineOntolyConfig } from "./context";
 import { compilerDiagnostic } from "./diagnostics";
 import { executeCompilerPipeline, createDefaultCompilerStages } from "./pipeline";
+import { detectSourceLanguages, gradeLanguageSupport } from "./languages";
+import {
+  checkGraphFreshness,
+  createSourceSnapshot,
+  describeGraphFreshness,
+  replaceSourceSnapshot,
+} from "./freshness";
 import { discoverRepository, pathExists } from "./repository";
 import type {
   BuildSoftwareGraphOptions,
   BuildSoftwareGraphResult,
   DoctorCheck,
+  DoctorReport,
+  LanguageInventory,
   OntolyConfig,
+  SourceLanguage,
   WatchHandle,
   WatchSoftwareGraphOptions,
 } from "./types";
@@ -27,6 +37,7 @@ export * from "./context";
 export * from "./cache";
 export * from "./diagnostics";
 export * from "./execution";
+export * from "./freshness";
 export * from "./graph";
 export * from "./memory";
 export * from "./passes";
@@ -83,6 +94,12 @@ export async function buildSoftwareGraphWithArtifacts(
   const diagnostics = context.diagnostics.list();
   const graph = state.graph;
   const status = state.fatal || !graph ? "failed" : "success";
+  const sourceSnapshot = graph && state.sources && !invocation.sourceProvider
+    ? await createSourceSnapshot(invocation.root, state.sources.sources, context.config.exclude)
+    : undefined;
+  if (state.artifacts) {
+    await replaceSourceSnapshot(state.artifacts.directory, sourceSnapshot);
+  }
 
   if (!graph) {
     context.diagnostics.add(
@@ -116,6 +133,7 @@ export async function buildSoftwareGraphWithArtifacts(
     },
     profile,
     products: state.products,
+    sourceSnapshot,
   };
 }
 
@@ -127,6 +145,7 @@ export async function writeGraphArtifacts(
   },
 ): Promise<GraphArtifactPaths> {
   const artifacts = await persistGraph(graph, options);
+  await replaceSourceSnapshot(artifacts.directory, undefined);
   await persistCompilerCache(options, {
     pipeline: "skeleton",
     graphHash: graph.metadata.deterministicHash,
@@ -134,20 +153,21 @@ export async function writeGraphArtifacts(
   return artifacts;
 }
 
-export async function doctorRepository(rootInput = process.cwd()): Promise<readonly DoctorCheck[]> {
+export async function doctorRepository(
+  rootInput: string,
+  sourceLanguages: readonly SourceLanguage[],
+): Promise<DoctorReport> {
   const discovery = await discoverRepository(rootInput);
   const graphDirectory = await findGraphArtifactDirectory(discovery.root);
   const graphPaths = getGraphArtifactPaths({
     root: discovery.root,
     directory: graphDirectory ?? DEFAULT_BUILD_OUTPUT_DIRECTORY,
   });
+  const languages = detectSourceLanguages(discovery.files, sourceLanguages);
+  const freshnessChecks = graphDirectory === undefined ? [] : await doctorGraphFreshness(discovery.root, graphDirectory);
 
-  return [
-    {
-      name: "package.json",
-      ok: Boolean(discovery.packageJsonPath),
-      message: discovery.packageJsonPath ?? "No package.json found.",
-    },
+  const checks = [
+    checkPackageJson(discovery.packageJsonPath, languages, sourceLanguages),
     {
       name: "source inventory",
       ok: discovery.files.length > 0,
@@ -158,7 +178,47 @@ export async function doctorRepository(rootInput = process.cwd()): Promise<reado
       ok: graphDirectory !== undefined,
       message: graphPaths.graph,
     },
+    ...freshnessChecks,
   ];
+
+  return { checks, languages, support: gradeLanguageSupport(languages) };
+}
+
+/** Only languages that list package.json as a manifest need one, and only when they have no manifest. */
+function checkPackageJson(
+  packageJsonPath: string | undefined,
+  languages: readonly LanguageInventory[],
+  sourceLanguages: readonly SourceLanguage[],
+): DoctorCheck {
+  if (packageJsonPath) {
+    return { name: "package.json", ok: true, message: packageJsonPath };
+  }
+
+  const packageJsonLanguages = new Set(
+    sourceLanguages.filter((source) => source.manifests.includes("package.json")).map((source) => source.language),
+  );
+  const isPackageJsonNeeded = languages.some(
+    (entry) => packageJsonLanguages.has(entry.language) && entry.manifest === null,
+  );
+
+  return {
+    name: "package.json",
+    ok: !isPackageJsonNeeded,
+    message: isPackageJsonNeeded ? "No package.json found." : "No package.json found; none of the sources needs one.",
+  };
+}
+
+async function doctorGraphFreshness(root: string, graphDirectory: string): Promise<readonly DoctorCheck[]> {
+  const freshness = await checkGraphFreshness(root, graphDirectory);
+  if (!freshness) {
+    return [];
+  }
+  const problem = describeGraphFreshness(freshness, graphDirectory);
+  return [{
+    name: "graph freshness",
+    ok: problem === undefined,
+    message: problem ?? "The graph matches the sources it was built from.",
+  }];
 }
 
 export function watchSoftwareGraph(options: WatchSoftwareGraphOptions = {}): WatchHandle {

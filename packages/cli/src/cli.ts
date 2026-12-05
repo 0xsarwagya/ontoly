@@ -19,6 +19,7 @@ import {
   loadCurrentSemanticIndex,
   loadGraph,
   loadOrCreateSemanticIndex,
+  type GraphArtifactPaths,
 } from "@0xsarwagya/ontoly-cache";
 import {
   capabilityResultToJson,
@@ -33,6 +34,8 @@ import {
 import {
   buildSoftwareGraph,
   buildSoftwareGraphWithArtifacts,
+  checkGraphFreshness,
+  describeGraphFreshness,
   doctorRepository,
   initializeOntolyProject,
   watchSoftwareGraph,
@@ -40,6 +43,11 @@ import {
   type CompilerCacheView,
   type CompilerPass,
   type CompilerProgressListener,
+  type DoctorCheck,
+  type LanguageInventory,
+  type LanguageSupport,
+  type GraphFreshness,
+  type SourceSnapshot,
 } from "@0xsarwagya/ontoly-compiler";
 import {
   compareCodeUnits,
@@ -466,6 +474,7 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
     });
     const graph = result.graph ? graphForRepositorySource(result.graph, repository.source) : undefined;
     const semanticModel = semanticModelFromCompilerProducts(result.products, repository.source);
+    const sourceSnapshot = repository.source.kind === "local" ? result.sourceSnapshot : undefined;
     let artifacts = result.artifacts;
 
     if (graph && result.status !== "failed" && writeCompilerArtifacts && repository.source.kind === "remote") {
@@ -517,6 +526,7 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
         ),
         graph,
         semanticModel,
+        sourceSnapshot,
         cli,
         source: repository.source,
       });
@@ -612,6 +622,7 @@ async function outputCommand(cli: ParsedCli): Promise<void> {
       outputDir,
       graph,
       semanticModel,
+      sourceSnapshot: repository.source.kind === "local" ? result.sourceSnapshot : undefined,
       cli,
       source: repository.source,
     });
@@ -791,13 +802,14 @@ async function watchCommand(cli: ParsedCli): Promise<void> {
 }
 
 async function inspectCommand(cli: ParsedCli): Promise<void> {
-  const graph = await loadOrBuildGraph(cli, { positionalRoot: false });
+  const { graph, freshness } = await loadGraphForReading(cli, { positionalRoot: false });
   const query = createQueryEngine(graph);
   const target = cli.positional[0];
 
   if (!target) {
     if (flagBoolean(cli, "json")) {
-      logger.write(JSON.stringify({ graph: summarizeGraph(graph), stats: query.stats() }, null, 2));
+      const summary = { graph: summarizeGraph(graph), stats: query.stats() };
+      logger.write(JSON.stringify(withGraphFreshness(summary, freshness), null, 2));
       return;
     }
 
@@ -808,7 +820,7 @@ async function inspectCommand(cli: ParsedCli): Promise<void> {
   const inspection = inspectTarget(query, target);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(inspection, null, 2));
+    logger.write(JSON.stringify(withGraphFreshness(inspection, freshness), null, 2));
     return;
   }
 
@@ -859,7 +871,7 @@ async function traceCommand(cli: ParsedCli): Promise<void> {
     });
   }
 
-  const graph = await loadOrBuildGraph(cli, { positionalRoot: false });
+  const { graph, freshness } = await loadGraphForReading(cli, { positionalRoot: false });
   const query = createQueryEngine(graph);
   const depth = Number(flagString(cli, "depth", "3"));
   const node = resolveNode(query, id);
@@ -871,7 +883,7 @@ async function traceCommand(cli: ParsedCli): Promise<void> {
   }
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(trace, null, 2));
+    logger.write(JSON.stringify(withGraphFreshness(trace, freshness), null, 2));
     return;
   }
 
@@ -1024,7 +1036,7 @@ async function capabilityCommand(
     readonly positionalRoot?: boolean | undefined;
   } = {},
 ): Promise<void> {
-  const graph = await loadOrBuildGraph(cli, { positionalRoot: options.positionalRoot ?? false });
+  const { graph, freshness } = await loadGraphForReading(cli, { positionalRoot: options.positionalRoot ?? false });
   const engine = await createCapabilityEngineForCli(cli, graph);
   const input = capabilityInputFromCli(cli, options);
   if (capability === "ImplementationPlan" && !flagBoolean(cli, "json")) {
@@ -1033,7 +1045,7 @@ async function capabilityCommand(
   const result = engine.execute(capability, input);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(capabilityResultToJson(result), null, 2));
+    logger.write(JSON.stringify(withGraphFreshness(capabilityResultToJson(result), freshness), null, 2));
     return;
   }
 
@@ -1212,14 +1224,14 @@ function capabilityInputFromCli(
 async function coverageCommand(cli: ParsedCli): Promise<void> {
   const root = rootFromCli(cli);
   const outputDir = flagString(cli, "output", ".ontoly");
-  const graph = await loadOrBuildGraph(cli);
+  const { graph, freshness } = await loadGraphForReading(cli);
   const report = analyzeSemanticCoverage(graph);
   await writeCoverageArtifacts(root, outputDir, report);
 
   const format = flagString(cli, "format", flagBoolean(cli, "json") ? "json" : "human");
 
   if (format === "json") {
-    logger.write(JSON.stringify(report, null, 2));
+    logger.write(JSON.stringify(withGraphFreshness(report, freshness), null, 2));
     return;
   }
 
@@ -1264,14 +1276,18 @@ async function searchCommand(cli: ParsedCli): Promise<void> {
 
   // Search needs only the index. Parsing the graph is for checking the index against it, or rebuilding it.
   const root = rootFromCli(cli, { positional: false });
-  const index = await loadCurrentSemanticIndex({ root: resolve(root), directory: await artifactDirectoryForCli(cli, root) })
+  const [persistedIndex, freshness] = await Promise.all([
+    loadCurrentSemanticIndex({ root: resolve(root), directory: await artifactDirectoryForCli(cli, root) }),
+    checkGraphFreshnessForCli(cli, root),
+  ]);
+  const index = persistedIndex
     ?? await loadSemanticIndexForCli(cli, await loadOrBuildGraph(cli, { positionalRoot: false }));
   const category = searchCategoryFromCli(cli);
   const limit = flagNumber(cli, "limit", 10);
   const result = executeSearch(index, queryText, category, limit, cli.command);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(searchResultToJson(result), null, 2));
+    logger.write(JSON.stringify(withGraphFreshness(searchResultToJson(result), freshness), null, 2));
     return;
   }
 
@@ -1290,12 +1306,12 @@ async function queryCommand(cli: ParsedCli): Promise<void> {
     });
   }
 
-  const graph = await loadOrBuildGraph(cli, { positionalRoot: false });
+  const { graph, freshness } = await loadGraphForReading(cli, { positionalRoot: false });
   const query = createQueryEngine(graph);
   const result = executeQueryOperation(query, operation, target, Number(flagString(cli, "depth", "3")));
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify(result, null, 2));
+    logger.write(JSON.stringify(withGraphFreshness(result, freshness), null, 2));
     return;
   }
 
@@ -1304,12 +1320,13 @@ async function queryCommand(cli: ParsedCli): Promise<void> {
 
 async function doctorCommand(cli: ParsedCli): Promise<void> {
   const root = rootFromCli(cli);
-  const checks = await doctorRepository(root);
-  const recommendations = doctorRecommendations(checks);
+  const { SOURCE_LANGUAGES } = await import("./languages");
+  const { checks, languages, support } = await doctorRepository(root, SOURCE_LANGUAGES);
+  const recommendations = doctorRecommendations(checks, support);
   const ok = checks.every((check) => check.ok);
 
   if (flagBoolean(cli, "json")) {
-    logger.write(JSON.stringify({ checks, recommendations }, null, 2));
+    logger.write(JSON.stringify({ checks, recommendations, languages, support }, null, 2));
     process.exitCode = ok ? 0 : 1;
     return;
   }
@@ -1321,6 +1338,12 @@ async function doctorCommand(cli: ParsedCli): Promise<void> {
       logger.warning(`${check.name}: ${check.message}`);
     }
   }
+
+  logger.write("");
+  for (const entry of languages) {
+    logger.write(formatLanguageInventory(entry));
+  }
+  logger.write(`Language support: ${support}`);
 
   if (recommendations.length > 0) {
     logger.write("");
@@ -1341,27 +1364,74 @@ async function exportCommand(cli: ParsedCli): Promise<void> {
 }
 
 async function mcpCommand(cli: ParsedCli): Promise<void> {
-  const graph = await loadOrBuildGraph(cli);
   const root = rootFromCli(cli);
-  const history = await loadHistoryArtifactNearGraph(cli, root);
-  const runtime = createMcpRuntime(graph, { history });
+  const directory = await artifactDirectoryForCli(cli, root);
+  const graphPaths = getGraphArtifactPaths({ root: resolve(root), directory });
+  // Read before the graph, so a rebuild that lands while it loads still counts as a change.
+  const graphModifiedMs = await graphFileModifiedTime(graphPaths);
+  const { graph } = await loadGraphForReading(cli);
 
   if (flagBoolean(cli, "list")) {
-    logger.write(JSON.stringify(runtime.capabilities, null, 2));
+    logger.write(JSON.stringify(createMcpRuntime(graph).capabilities, null, 2));
     return;
   }
 
-  // Searches and capabilities ask for the graph's semantic index on every request. Loading the persisted one
-  // makes them all reuse it; if it can't be loaded, the first request builds it once.
-  await loadOrCreateSemanticIndex({ root: resolve(root), directory: await artifactDirectoryForCli(cli, root) }, graph).catch(() => undefined);
+  const runtimeForGraphOnDisk = followGraphFile(
+    graphPaths,
+    { runtime: await createMcpRuntimeForGraph(cli, root, directory, graph), graphModifiedMs },
+    async () => createMcpRuntimeForGraph(cli, root, directory, await loadGraph({ root, directory })),
+  );
 
   process.stderr.write("info    Ontoly MCP runtime started. Send one JSON request per line.\n");
 
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
     if (line.trim()) {
-      process.stdout.write(`${JSON.stringify(executeMcpRequestLine(runtime, line))}\n`);
+      // Checked per request: sources change while the server runs, and the graph file's mtime does not show it.
+      const freshness = checkGraphFreshness(root, directory);
+      const response = executeMcpRequestLine(await runtimeForGraphOnDisk(), line);
+      process.stdout.write(`${JSON.stringify(withGraphFreshness(response, await freshness))}\n`);
     }
   }
+}
+
+async function createMcpRuntimeForGraph(
+  cli: ParsedCli,
+  root: string,
+  directory: string,
+  graph: SoftwareGraph,
+): Promise<McpRuntime> {
+  // Searches and capabilities ask for the graph's semantic index on every request. Loading the persisted one
+  // makes them all reuse it; if it can't be loaded, the first request builds it once.
+  await loadOrCreateSemanticIndex({ root: resolve(root), directory }, graph).catch(() => undefined);
+  return createMcpRuntime(graph, { history: await loadHistoryArtifactNearGraph(cli, root) });
+}
+
+/**
+ * The runtime for the graph on disk, reloaded when `ontoly build` rewrites the graph file under the running server.
+ * A graph that does not load yet, such as one still being written, keeps the last runtime until the next request.
+ */
+function followGraphFile(
+  graphPaths: GraphArtifactPaths,
+  loaded: { readonly runtime: McpRuntime; readonly graphModifiedMs: number | undefined },
+  loadRuntime: () => Promise<McpRuntime>,
+): () => Promise<McpRuntime> {
+  let { runtime, graphModifiedMs } = loaded;
+  return async () => {
+    const modifiedMs = await graphFileModifiedTime(graphPaths);
+    if (modifiedMs !== graphModifiedMs) {
+      const reloaded = await loadRuntime().catch(() => undefined);
+      if (reloaded) {
+        runtime = reloaded;
+        graphModifiedMs = modifiedMs;
+      }
+    }
+    return runtime;
+  };
+}
+
+async function graphFileModifiedTime(paths: GraphArtifactPaths): Promise<number | undefined> {
+  const stats = await stat(paths.graph).catch(() => stat(paths.legacyGraph)).catch(() => undefined);
+  return stats?.mtimeMs;
 }
 
 function executeMcpRequestLine(runtime: McpRuntime, line: string): unknown {
@@ -2316,6 +2386,31 @@ async function loadOrBuildGraph(
   }
 }
 
+/** The graph for a read command, checked against the work tree while it loads. */
+async function loadGraphForReading(
+  cli: ParsedCli,
+  options: { readonly positionalRoot?: boolean | undefined } = {},
+): Promise<{ readonly graph: SoftwareGraph; readonly freshness: GraphFreshness | undefined }> {
+  const root = rootFromCli(cli, { positional: options.positionalRoot ?? true });
+  const [graph, freshness] = await Promise.all([loadOrBuildGraph(cli, options), checkGraphFreshnessForCli(cli, root)]);
+  return { graph, freshness };
+}
+
+/** Warns on stderr when the persisted graph is stale or in another format. Undefined when there is no graph. */
+async function checkGraphFreshnessForCli(cli: ParsedCli, root: string): Promise<GraphFreshness | undefined> {
+  const directory = await artifactDirectoryForCli(cli, root);
+  const freshness = await checkGraphFreshness(root, directory);
+  const problem = freshness && describeGraphFreshness(freshness, directory);
+  if (problem) {
+    logger.warning(problem);
+  }
+  return freshness;
+}
+
+function withGraphFreshness(output: unknown, freshness: GraphFreshness | undefined): unknown {
+  return freshness && isJsonObject(output) ? { ...output, graphFreshness: freshness } : output;
+}
+
 async function loadSemanticIndexForCli(cli: ParsedCli, graph: SoftwareGraph): Promise<SemanticIndex> {
   const root = rootFromCli(cli, { positional: false });
   const outputDir = await artifactDirectoryForCli(cli, root);
@@ -2428,6 +2523,7 @@ async function writeOutputBundle(input: {
   readonly outputDir: string;
   readonly graph: SoftwareGraph;
   readonly semanticModel?: TypeScriptProject | undefined;
+  readonly sourceSnapshot?: SourceSnapshot | undefined;
   readonly cli: ParsedCli;
   readonly source: RepositorySource;
 }): Promise<OntolyOutputBundle> {
@@ -2436,6 +2532,7 @@ async function writeOutputBundle(input: {
     directory: input.outputDir,
     graph: input.graph,
     semanticModel: flagBoolean(input.cli, "no-semantic") ? undefined : input.semanticModel,
+    sourceSnapshot: input.sourceSnapshot,
     source: sourceSummary(input.source) as { readonly kind: "local" | "remote"; readonly remote?: string | undefined },
     includeHtml: !flagBoolean(input.cli, "no-html"),
     maxHtmlNodes: flagNumber(input.cli, "max-nodes", 2500),
@@ -5247,9 +5344,13 @@ function formatCounts(values: readonly string[]): string {
   return summary ? ` (${summary})` : "";
 }
 
-function doctorRecommendations(
-  checks: Awaited<ReturnType<typeof doctorRepository>>,
-): readonly string[] {
+function formatLanguageInventory(entry: LanguageInventory): string {
+  const supportLabel = entry.isSupported ? "supported" : "not supported";
+  const manifest = entry.manifest ? `, manifest ${entry.manifest}` : "";
+  return `${entry.language}: ${entry.files} files, ${supportLabel}${manifest}`;
+}
+
+function doctorRecommendations(checks: readonly DoctorCheck[], support: LanguageSupport): readonly string[] {
   const recommendations: string[] = [];
   const byName = new Map(checks.map((check) => [check.name, check]));
 
@@ -5257,12 +5358,16 @@ function doctorRecommendations(
     recommendations.push("Add a package.json at the repository root or run ontoly from the project directory.");
   }
 
-  if (byName.get("source inventory")?.ok === false) {
-    recommendations.push("Add TypeScript or JavaScript source files before building a Software Graph.");
+  if (support === "none") {
+    recommendations.push("Add TypeScript, JavaScript, Python or Go source files before building a Software Graph.");
   }
 
   if (byName.get("graph artifacts")?.ok === false) {
     recommendations.push("Run ontoly build . to generate ontoly-output/SoftwareGraph.json.");
+  }
+
+  if (byName.get("graph freshness")?.ok === false) {
+    recommendations.push("Run ontoly build . to rebuild the Software Graph from the current sources.");
   }
 
   if (recommendations.length === 0) {
@@ -5860,7 +5965,7 @@ function commandHelp(): Record<string, CommandHelp> {
     },
     doctor: {
       title: "ontoly doctor",
-      description: "Check repository readiness and print actionable recommendations.",
+      description: "Check repository readiness, grade language support and print actionable recommendations.",
       usage: ["ontoly doctor [root] [--json]"],
       options: ["--json         Print JSON."],
       examples: ["ontoly doctor", "ontoly doctor examples/basic --json"],

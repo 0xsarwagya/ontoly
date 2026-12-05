@@ -1,7 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
@@ -23,6 +24,53 @@ describe.skipIf(!existsSync(cli))("CLI input handling", () => {
     const result = runCli(["search", "--json", "helper"]);
 
     expect(JSON.parse(String(result.stdout)).query).toBe("helper");
+  });
+
+  it("reports a graph built before its sources changed as stale", () => {
+    const cwd = repositoryWithOneFunction();
+    spawnSync(process.execPath, [cli, "build", "."], { cwd, encoding: "utf8" });
+    writeFileSync(join(cwd, "index.ts"), "export function helper(): string {\n  return \"changed\";\n}\n");
+
+    const result = spawnSync(process.execPath, [cli, "query", "find", "helper", "--json"], { cwd, encoding: "utf8" });
+
+    expect(JSON.parse(String(result.stdout)).graphFreshness).toMatchObject({ isStale: true, changedFiles: 1 });
+  });
+
+  it("re-checks graph freshness on each MCP request", async () => {
+    const cwd = repositoryWithOneFunction();
+    spawnSync(process.execPath, [cli, "build", "."], { cwd, encoding: "utf8" });
+    const server = spawn(process.execPath, [cli, "mcp"], { cwd });
+    const responses = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
+    const requestIsStale = async (): Promise<unknown> => {
+      server.stdin.write("{\"capability\":\"GraphStatistics\"}\n");
+      return JSON.parse(String((await responses.next()).value)).graphFreshness.isStale;
+    };
+
+    const beforeEdit = await requestIsStale();
+    writeFileSync(join(cwd, "index.ts"), "export function helper(): string {\n  return \"changed\";\n}\n");
+    const afterEdit = await requestIsStale();
+    server.stdin.end();
+
+    expect([beforeEdit, afterEdit]).toEqual([false, true]);
+  });
+
+  it("answers MCP requests from the graph that ontoly build rewrote under it", async () => {
+    const cwd = repositoryWithOneFunction();
+    spawnSync(process.execPath, [cli, "build", "."], { cwd, encoding: "utf8" });
+    const server = spawn(process.execPath, [cli, "mcp"], { cwd });
+    const responses = createInterface({ input: server.stdout })[Symbol.asyncIterator]();
+    const requestGraphHash = async (): Promise<unknown> => {
+      server.stdin.write("{\"capability\":\"GraphStatistics\"}\n");
+      return JSON.parse(String((await responses.next()).value)).provenance.graphHash;
+    };
+
+    const beforeRebuild = await requestGraphHash();
+    writeFileSync(join(cwd, "index.ts"), "export function renamed(): string {\n  return \"ok\";\n}\n");
+    spawnSync(process.execPath, [cli, "build", "."], { cwd, encoding: "utf8" });
+    const afterRebuild = await requestGraphHash();
+    server.stdin.end();
+
+    expect(afterRebuild).not.toBe(beforeRebuild);
   });
 
   it("answers an MCP request that has no trailing newline", () => {

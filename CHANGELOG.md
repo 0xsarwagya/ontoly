@@ -4,6 +4,14 @@ All notable Ontoly changes are tracked here.
 
 ## Unreleased
 
+### Added
+
+- **`ontoly doctor` reports languages and a support grade.** It counted every file and expected a `package.json`, so a Python or Go repository failed with "No package.json found" and was told to add one. Doctor now counts source files per language, finds each language's manifest, and grades the repository `supported`, `partial` or `none`. `--json` gains `languages` (`language`, `files`, `isSupported`, `manifest`) and `support` beside `checks` and `recommendations`; the human output prints one line per language and the grade.
+  - A missing `package.json` fails only when there are JavaScript or TypeScript sources and no `package.json`, `tsconfig.json` or `jsconfig.json`.
+  - Java, Kotlin, Scala, C#, C, C++, Rust, Ruby, PHP, Swift and Dart files are counted as unsupported; config, markup and data files are ignored.
+  - `doctorRepository(root, sourceLanguages)` now takes the language table and returns `{ checks, languages, support }`.
+- **Read commands say when the graph is stale.** `search`, `find`, `locate`, `query`, `inspect`, `trace`, `evidence`, `impact`, `explain`, `request-trace` and `coverage` answered from an old graph without a word after a source changed. `ontoly build` now writes `sources.json` next to the graph (each file's sha256, size and mtime, plus Git HEAD) and a `sources` fingerprint into `manifest.json` (2.1.0); the graph hash is unchanged. Read commands compare it with the work tree, hashing only files whose size or mtime moved, and print one warning on stderr with the count of changed, added and removed files. `--json` output gains `graphFreshness` (`isStale`, `changedFiles`, `addedFiles`, `removedFiles`, `formatVersion`, `isFormatCurrent`, `builtAtCommit`). `ontoly mcp` warns once at startup and adds the same `graphFreshness` to every response, checked again for each request so that edits made while the server runs show up. A graph in another format (such as 1.0.0, which has no `CALLS` edges) or without `sources.json` gets a warning too, and `ontoly doctor` adds a `graph freshness` check.
+
 ### Fixed
 
 - **Python calls through instance attributes have `CALLS` edges.** `self._endpoint.request()` resolved to nothing, even when `__init__` declared `endpoint: TokenEndpoint`. An attribute's class now comes from its annotation (`self.x: T = ...` or a class-level `x: T`); without one, every assignment must name the same class, through an annotated parameter (`self.x = param`) or a constructor call (`self.x = T(...)`). On a 72-file SDK, 217 more calls resolve, and methods called through `self.<field>` with no incoming call went from 13 of 18 to 1, a call on a built-in `set`.

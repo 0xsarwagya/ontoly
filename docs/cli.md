@@ -120,6 +120,7 @@ records up there:
 ontoly-output/
   SoftwareGraph.json
   manifest.json
+  sources.json
   reports/
   nodes/by-type/
   relationships/by-type/
@@ -127,6 +128,12 @@ ontoly-output/
   html/graph.html
   html/architecture.html
 ```
+
+`sources.json` records the sha256, size and mtime of every source file and the
+Git HEAD the graph was built from. Read commands compare it with the work tree
+and warn on stderr when files changed, were added or were removed since the
+build; with `--json` they add a `graphFreshness` object. `ontoly mcp` adds it to
+every response and checks the work tree again for each request.
 
 Use `ontoly build . --output .ontoly` when you only want the compact cache-style
 graph artifacts. Use `ontoly build . --output .ontoly --bundle` when you want
@@ -481,3 +488,34 @@ ontoly doctor . --json
 
 Recommendations include next commands such as `ontoly build .` and
 `ontoly coverage .`.
+
+Doctor also counts the source files in each language and grades how much of the
+repository Ontoly can analyze. A missing `package.json` fails only when there are
+JavaScript or TypeScript sources and no `package.json`, `tsconfig.json` or
+`jsconfig.json` in the repository. The exit code is 1 when any check fails; the
+support grade does not change it.
+
+```json
+{
+  "checks": [{ "name": "package.json", "ok": true, "message": "No package.json found; none of the sources needs one." }],
+  "recommendations": ["Run ontoly build . to generate ontoly-output/SoftwareGraph.json."],
+  "languages": [
+    { "language": "python", "files": 49, "isSupported": true, "manifest": "pyproject.toml" },
+    { "language": "kotlin", "files": 3, "isSupported": false, "manifest": null }
+  ],
+  "support": "partial"
+}
+```
+
+- `languages` lists each language that has files, most files first.
+  - Supported: `typescript`, `javascript`, `python` and `go`.
+  - Counted but not analyzed: `java`, `kotlin`, `scala`, `csharp`, `c`, `cpp`,
+    `rust`, `ruby`, `php`, `swift` and `dart`.
+  - Config, markup and data files are not counted.
+- `manifest` is the shallowest manifest in the repository, or `null`:
+  - JavaScript and TypeScript: `package.json`, `tsconfig.json` or `jsconfig.json`.
+  - Python: `pyproject.toml`, `setup.py`, `setup.cfg` or `requirements*.txt`.
+  - Go: `go.mod`.
+  - Unsupported languages: always `null`.
+- `support` is `supported` when every counted file is in a supported language,
+  `partial` when only some are, and `none` when none are.
