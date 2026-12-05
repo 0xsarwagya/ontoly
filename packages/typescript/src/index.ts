@@ -2047,7 +2047,7 @@ function callsRepositoryCode(context: AnalyzerContext, callee: ts.Expression, ta
     return !targetId.startsWith("pkg:");
   }
 
-  const root = calleeRoot(callee);
+  const root = findCalleeRoot(callee);
   const isThisOrSuper = root.kind === ts.SyntaxKind.ThisKeyword || root.kind === ts.SyntaxKind.SuperKeyword;
   const isRepositoryRoot = isThisOrSuper
     ? root !== callee
@@ -2056,7 +2056,7 @@ function callsRepositoryCode(context: AnalyzerContext, callee: ts.Expression, ta
   return isRepositoryRoot && bindsToRepositoryFile(context, callee);
 }
 
-function calleeRoot(callee: ts.Expression): ts.Expression {
+function findCalleeRoot(callee: ts.Expression): ts.Expression {
   let root = callee;
 
   while (ts.isPropertyAccessExpression(root) || ts.isNonNullExpression(root)) {
