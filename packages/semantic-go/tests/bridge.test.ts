@@ -83,6 +83,50 @@ type User struct {
     expect(extends_[0]!.evidence?.[0]?.description).toContain("embeds Base");
   });
 
+  it("puts Gin routes in the graph, bound to the handler they name", () => {
+    const project = analyzeSource(`
+package main
+
+import "github.com/gin-gonic/gin"
+
+func listUsers(c *gin.Context) {}
+
+func main() {
+	r := gin.Default()
+	r.GET("/users", listUsers)
+}
+`);
+    const routeEdges = generateGoCompilerArtifacts({ project }).relationships
+      .filter((relationship) => relationship.from === "route:GET:/users")
+      .map((relationship) => `${relationship.type} ${relationship.to}`);
+
+    expect(routeEdges.sort()).toEqual(["HANDLES fn:main.go:listUsers", "REGISTERED_IN framework:Gin"]);
+  });
+
+  it("takes no header read or cache lookup for a route", () => {
+    const project = analyzeSource(`
+package main
+
+import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+)
+
+func authorize(request *http.Request, cache map[string]string) string {
+	cache.Get("users")
+	return request.Header.Get("Authorization")
+}
+
+func main() {
+	gin.Default()
+}
+`);
+    const routes = generateGoCompilerArtifacts({ project }).symbols.filter((symbol) => symbol.kind === "Route");
+
+    expect(routes).toEqual([]);
+  });
+
   it("generates IMPORTS relationships", () => {
     const project = analyzeSource(`
 package main

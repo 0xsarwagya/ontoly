@@ -940,6 +940,102 @@ function addFrameworkDetections(
   }
 }
 
+export interface RouteSource {
+  readonly moduleId: string;
+  readonly language: string;
+  readonly provenance: CompilerSymbol["provenance"];
+}
+
+/** Adds a declared route and its framework, and ties the route to its file, mount point and handler. */
+export function addRouteFact(
+  fact: RouteDeclaredFact,
+  source: RouteSource,
+  symbols: Map<string, CompilerSymbol>,
+  relationships: Map<string, CompilerRelationship>,
+): void {
+  const frameworkId = createNodeId({ type: "Framework", name: fact.framework });
+  addSymbol(symbols, {
+    id: frameworkId,
+    kind: "Framework",
+    name: fact.framework,
+    language: source.language,
+    provenance: source.provenance,
+  });
+  addSymbol(symbols, {
+    id: fact.routeId,
+    kind: "Route",
+    name: fact.name,
+    file: fact.file,
+    span: fact.span,
+    language: source.language,
+    metadata: withOptionalProperties<JsonObject, JsonObject>({
+      method: fact.method,
+      path: fact.path,
+      framework: fact.framework,
+      controllerId: fact.controllerId,
+      classId: fact.classId,
+      methodId: fact.handlerId,
+      semanticFact: fact.kind,
+    }, {
+      controllerPath: fact.controllerPath,
+      methodPath: fact.methodPath,
+      decorator: fact.decorator,
+    }),
+    provenance: source.provenance,
+  });
+  addRelationship(relationships, {
+    type: "EXPOSES",
+    from: source.moduleId,
+    to: fact.routeId,
+    evidence: evidence(fact.span, "source module exposes HTTP route", fact.confidence),
+    metadata: { method: fact.method, path: fact.path, framework: fact.framework },
+  });
+  addRelationship(relationships, {
+    type: "MOUNTS",
+    from: fact.mountedById,
+    to: fact.routeId,
+    evidence: evidence(fact.span, "semantic route mount"),
+    metadata: { method: fact.method, path: fact.path },
+  });
+
+  if (fact.controllerId && fact.handlerId) {
+    addRelationship(relationships, {
+      type: "CONTAINS",
+      from: fact.controllerId,
+      to: fact.handlerId,
+      evidence: evidence(fact.span, "controller contains route handler method"),
+      metadata: { ownerKind: "Controller" },
+    });
+  }
+
+  if (fact.controllerId) {
+    addRelationship(relationships, {
+      type: "BELONGS_TO",
+      from: fact.routeId,
+      to: fact.controllerId,
+      evidence: evidence(fact.span, "route belongs to controller"),
+      metadata: { method: fact.method, path: fact.path },
+    });
+  }
+
+  if (fact.handlerId) {
+    addRelationship(relationships, {
+      type: "HANDLES",
+      from: fact.routeId,
+      to: fact.handlerId,
+      evidence: evidence(fact.span, "route binds to handler"),
+      metadata: { method: fact.method, path: fact.path },
+    });
+  }
+
+  addRelationship(relationships, {
+    type: "REGISTERED_IN",
+    from: fact.routeId,
+    to: frameworkId,
+    evidence: evidence(fact.span, `route registered in ${fact.framework}`),
+  });
+}
+
 function addSemanticFacts(
   project: TypeScriptProject,
   facts: readonly SemanticFact[],
@@ -980,79 +1076,12 @@ function addSemanticFacts(
     }
 
     if (fact.kind === "RouteDeclared") {
-      addSymbol(symbols, {
-        id: fact.routeId,
-        kind: "Route",
-        name: fact.name,
-        file: fact.file,
-        span: fact.span,
+      const source = {
+        moduleId: sourceModuleIdForFile(project, fact.file),
         language: sourceLanguageForPath(fact.file),
-        metadata: withOptionalProperties<JsonObject, JsonObject>({
-          method: fact.method,
-          path: fact.path,
-          framework: fact.framework,
-          controllerId: fact.controllerId,
-          classId: fact.classId,
-          methodId: fact.handlerId,
-          semanticFact: fact.kind,
-        }, {
-          controllerPath: fact.controllerPath,
-          methodPath: fact.methodPath,
-          decorator: fact.decorator,
-        }),
         provenance: provenance(fact.analyzerId),
-      });
-      addRelationship(relationships, {
-        type: "EXPOSES",
-        from: sourceModuleIdForFile(project, fact.file),
-        to: fact.routeId,
-        evidence: evidence(fact.span, "source module exposes HTTP route", fact.confidence),
-        metadata: { method: fact.method, path: fact.path, framework: fact.framework },
-      });
-      addRelationship(relationships, {
-        type: "MOUNTS",
-        from: fact.mountedById,
-        to: fact.routeId,
-        evidence: evidence(fact.span, "semantic route mount"),
-        metadata: { method: fact.method, path: fact.path },
-      });
-
-      if (fact.controllerId && fact.handlerId) {
-        addRelationship(relationships, {
-          type: "CONTAINS",
-          from: fact.controllerId,
-          to: fact.handlerId,
-          evidence: evidence(fact.span, "controller contains route handler method"),
-          metadata: { ownerKind: "Controller" },
-        });
-      }
-
-      if (fact.controllerId) {
-        addRelationship(relationships, {
-          type: "BELONGS_TO",
-          from: fact.routeId,
-          to: fact.controllerId,
-          evidence: evidence(fact.span, "route belongs to controller"),
-          metadata: { method: fact.method, path: fact.path },
-        });
-      }
-
-      if (fact.handlerId) {
-        addRelationship(relationships, {
-          type: "HANDLES",
-          from: fact.routeId,
-          to: fact.handlerId,
-          evidence: evidence(fact.span, "route binds to handler"),
-          metadata: { method: fact.method, path: fact.path },
-        });
-      }
-
-      addRelationship(relationships, {
-        type: "REGISTERED_IN",
-        from: fact.routeId,
-        to: frameworkId,
-        evidence: evidence(fact.span, `route registered in ${fact.framework}`),
-      });
+      };
+      addRouteFact(fact, source, symbols, relationships);
       continue;
     }
 

@@ -17,15 +17,18 @@ import {
 } from "@0xsarwagya/ontoly-core";
 import type {
   GoCall,
+  GoFunction,
   GoImport,
   GoMethod,
   GoProject,
   GoSourceFile,
 } from "@0xsarwagya/ontoly-go";
 import { GO_ANALYZER_VERSION } from "@0xsarwagya/ontoly-go";
-import type {
-  DetectionResult,
-  SemanticFact,
+import {
+  addRouteFact,
+  type DetectionResult,
+  type RouteDeclaredFact,
+  type SemanticFact,
 } from "@0xsarwagya/ontoly-semantic";
 
 export interface GoFrameworkAnalyzer {
@@ -91,6 +94,7 @@ export function generateGoCompilerArtifacts(
 
   addGoSymbols(input.project, symbols);
   addGoRelationships(input.project, symbols, relationships);
+  addGoRoutes(input.project, facts, symbols, relationships);
 
   return {
     symbols: [...symbols.values()].sort((a, b) => compareCodeUnits(a.id, b.id)),
@@ -109,6 +113,23 @@ export function generateGoCompilerArtifacts(
     detections,
     facts,
   };
+}
+
+function addGoRoutes(
+  project: GoProject,
+  facts: readonly SemanticFact[],
+  symbols: Map<string, CompilerSymbol>,
+  relationships: Map<string, CompilerRelationship>,
+): void {
+  const fileIds = new Map(project.files.map((file) => [file.file, file.id] as const));
+  const routeFacts = facts.filter((fact): fact is RouteDeclaredFact => fact.kind === "RouteDeclared");
+
+  for (const fact of routeFacts) {
+    const moduleId = fileIds.get(fact.file);
+    if (moduleId) {
+      addRouteFact(fact, { moduleId, language: "go", provenance: provenance() }, symbols, relationships);
+    }
+  }
 }
 
 function provenance(): CompilerSymbol["provenance"] {
@@ -578,6 +599,7 @@ const GIN_IMPORTS = new Set([
 ]);
 
 const GIN_HTTP_METHODS = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]);
+const CAPITALIZED_HTTP_METHODS = new Set(["Get", "Post", "Put", "Delete", "Patch"]);
 
 export function createGinAnalyzer(): GoFrameworkAnalyzer {
   return {
@@ -606,6 +628,7 @@ export function createGinAnalyzer(): GoFrameworkAnalyzer {
 
 function analyzeGin(project: GoProject): SemanticFact[] {
   const facts: SemanticFact[] = [];
+  const handlers = goHandlersByName(project);
   const base: Pick<SemanticFact, "analyzerId" | "framework" | "confidence"> = {
     analyzerId: "@0xsarwagya/ontoly-semantic-go:gin",
     framework: "Gin",
@@ -614,27 +637,9 @@ function analyzeGin(project: GoProject): SemanticFact[] {
 
   for (const call of project.calls) {
     if (!call.methodName) continue;
-    const method = call.methodName.toUpperCase();
-    if (GIN_HTTP_METHODS.has(method)) {
-      const routeId = createNodeId({
-        type: "Route",
-        name: `${method} ${call.expression}`,
-        file: call.file,
-        signature: `${call.span.startLine}:${call.span.startColumn}`,
-      });
-      facts.push({
-        ...base,
-        kind: "RouteDeclared",
-        routeId,
-        name: call.methodName,
-        method,
-        path: extractFirstStringArg(call.expression),
-        file: call.file,
-        handlerId: call.ownerId,
-        mountedById: call.ownerId,
-        span: call.span,
-        metadata: { goFramework: "gin" },
-      } as SemanticFact);
+    const routePath = registeredRoutePath(call);
+    if (GIN_HTTP_METHODS.has(call.methodName) && routePath) {
+      facts.push(goRouteFact(handlers, call, call.methodName, routePath, base, "gin"));
     }
 
     if (call.methodName === "Use") {
@@ -741,6 +746,7 @@ export function createEchoAnalyzer(): GoFrameworkAnalyzer {
 
 function analyzeEcho(project: GoProject): SemanticFact[] {
   const facts: SemanticFact[] = [];
+  const handlers = goHandlersByName(project);
   const base: Pick<SemanticFact, "analyzerId" | "framework" | "confidence"> = {
     analyzerId: "@0xsarwagya/ontoly-semantic-go:echo",
     framework: "Echo",
@@ -749,27 +755,9 @@ function analyzeEcho(project: GoProject): SemanticFact[] {
 
   for (const call of project.calls) {
     if (!call.methodName) continue;
-    const method = call.methodName.toUpperCase();
-    if (GIN_HTTP_METHODS.has(method)) {
-      const routeId = createNodeId({
-        type: "Route",
-        name: `${method} ${call.expression}`,
-        file: call.file,
-        signature: `${call.span.startLine}:${call.span.startColumn}`,
-      });
-      facts.push({
-        ...base,
-        kind: "RouteDeclared",
-        routeId,
-        name: call.methodName,
-        method,
-        path: extractFirstStringArg(call.expression),
-        file: call.file,
-        handlerId: call.ownerId,
-        mountedById: call.ownerId,
-        span: call.span,
-        metadata: { goFramework: "echo" },
-      } as SemanticFact);
+    const routePath = registeredRoutePath(call);
+    if (GIN_HTTP_METHODS.has(call.methodName) && routePath) {
+      facts.push(goRouteFact(handlers, call, call.methodName, routePath, base, "echo"));
     }
 
     if (call.methodName === "Use") {
@@ -860,6 +848,7 @@ export function createFiberAnalyzer(): GoFrameworkAnalyzer {
 
 function analyzeFiber(project: GoProject): SemanticFact[] {
   const facts: SemanticFact[] = [];
+  const handlers = goHandlersByName(project);
   const base: Pick<SemanticFact, "analyzerId" | "framework" | "confidence"> = {
     analyzerId: "@0xsarwagya/ontoly-semantic-go:fiber",
     framework: "Fiber",
@@ -869,27 +858,9 @@ function analyzeFiber(project: GoProject): SemanticFact[] {
   for (const call of project.calls) {
     if (!call.methodName) continue;
     const method = call.methodName;
-    if (method === "Get" || method === "Post" || method === "Put" || method === "Delete" || method === "Patch") {
-      const httpMethod = method.toUpperCase();
-      const routeId = createNodeId({
-        type: "Route",
-        name: `${httpMethod} ${call.expression}`,
-        file: call.file,
-        signature: `${call.span.startLine}:${call.span.startColumn}`,
-      });
-      facts.push({
-        ...base,
-        kind: "RouteDeclared",
-        routeId,
-        name: method,
-        method: httpMethod,
-        path: extractFirstStringArg(call.expression),
-        file: call.file,
-        handlerId: call.ownerId,
-        mountedById: call.ownerId,
-        span: call.span,
-        metadata: { goFramework: "fiber" },
-      } as SemanticFact);
+    const routePath = registeredRoutePath(call);
+    if (CAPITALIZED_HTTP_METHODS.has(method) && routePath) {
+      facts.push(goRouteFact(handlers, call, method.toUpperCase(), routePath, base, "fiber"));
     }
 
     if (method === "Use") {
@@ -978,6 +949,7 @@ export function createChiAnalyzer(): GoFrameworkAnalyzer {
 
 function analyzeChi(project: GoProject): SemanticFact[] {
   const facts: SemanticFact[] = [];
+  const handlers = goHandlersByName(project);
   const base: Pick<SemanticFact, "analyzerId" | "framework" | "confidence"> = {
     analyzerId: "@0xsarwagya/ontoly-semantic-go:chi",
     framework: "Chi",
@@ -987,27 +959,9 @@ function analyzeChi(project: GoProject): SemanticFact[] {
   for (const call of project.calls) {
     if (!call.methodName) continue;
     const method = call.methodName;
-    if (method === "Get" || method === "Post" || method === "Put" || method === "Delete" || method === "Patch") {
-      const httpMethod = method.toUpperCase();
-      const routeId = createNodeId({
-        type: "Route",
-        name: `${httpMethod} ${call.expression}`,
-        file: call.file,
-        signature: `${call.span.startLine}:${call.span.startColumn}`,
-      });
-      facts.push({
-        ...base,
-        kind: "RouteDeclared",
-        routeId,
-        name: method,
-        method: httpMethod,
-        path: extractFirstStringArg(call.expression),
-        file: call.file,
-        handlerId: call.ownerId,
-        mountedById: call.ownerId,
-        span: call.span,
-        metadata: { goFramework: "chi" },
-      } as SemanticFact);
+    const routePath = registeredRoutePath(call);
+    if (CAPITALIZED_HTTP_METHODS.has(method) && routePath) {
+      facts.push(goRouteFact(handlers, call, method.toUpperCase(), routePath, base, "chi"));
     }
 
     if (method === "Use") {
@@ -1235,6 +1189,57 @@ function analyzeGorm(project: GoProject): SemanticFact[] {
   }
 
   return facts;
+}
+
+type GoHandler = GoFunction | GoMethod;
+
+const ROUTE_HANDLER_ARGUMENT = /,\s*([A-Za-z_][\w.]*)\s*\)\s*$/;
+
+function goHandlersByName(project: GoProject): ReadonlyMap<string, readonly GoHandler[]> {
+  const handlers = new Map<string, GoHandler[]>();
+  for (const handler of [...project.functions, ...project.methods]) {
+    handlers.set(handler.name, [...(handlers.get(handler.name) ?? []), handler]);
+  }
+  return handlers;
+}
+
+/** The path a router call registers; undefined for look-alikes such as `request.Header.Get("Accept")`. */
+function registeredRoutePath(call: GoCall): string | undefined {
+  const path = call.expression.match(/"([^"]*)"/)?.[1];
+  return call.argumentCount >= 2 && path?.startsWith("/") ? path : undefined;
+}
+
+function goRouteFact(
+  handlers: ReadonlyMap<string, readonly GoHandler[]>,
+  call: GoCall,
+  httpMethod: string,
+  path: string,
+  base: Pick<SemanticFact, "analyzerId" | "framework" | "confidence">,
+  goFramework: string,
+): SemanticFact {
+  const routeName = `${httpMethod}:${path}`;
+  return {
+    ...base,
+    kind: "RouteDeclared",
+    routeId: createNodeId({ type: "Route", name: routeName }),
+    name: routeName,
+    method: httpMethod,
+    path,
+    file: call.file,
+    handlerId: routeHandlerId(handlers, call),
+    mountedById: call.ownerId,
+    span: call.span,
+    metadata: { goFramework },
+  } as SemanticFact;
+}
+
+/** The function or method the route's last argument names; undefined for inline or ambiguous handlers. */
+function routeHandlerId(handlers: ReadonlyMap<string, readonly GoHandler[]>, call: GoCall): string | undefined {
+  const handlerName = call.expression.match(ROUTE_HANDLER_ARGUMENT)?.[1]?.split(".").pop() ?? "";
+  const candidates = handlers.get(handlerName) ?? [];
+  const samePackage = candidates.filter((handler) => posix.dirname(handler.file) === posix.dirname(call.file));
+  const narrowest = samePackage.length === 1 ? samePackage : candidates;
+  return narrowest.length === 1 ? narrowest[0]?.id : undefined;
 }
 
 function extractFirstStringArg(expression: string): string {

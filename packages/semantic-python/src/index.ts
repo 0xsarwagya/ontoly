@@ -18,9 +18,11 @@ import type {
   PythonProject,
 } from "@0xsarwagya/ontoly-python";
 import { PYTHON_ANALYZER_VERSION } from "@0xsarwagya/ontoly-python";
-import type {
-  DetectionResult,
-  SemanticFact,
+import {
+  addRouteFact,
+  type DetectionResult,
+  type RouteDeclaredFact,
+  type SemanticFact,
 } from "@0xsarwagya/ontoly-semantic";
 import { PythonNameResolver } from "./resolution";
 
@@ -87,6 +89,7 @@ export function generatePythonCompilerArtifacts(
 
   addPythonSymbols(input.project, symbols);
   addPythonRelationships(input.project, symbols, relationships);
+  addPythonRoutes(input.project, facts, symbols, relationships);
 
   return {
     symbols: [...symbols.values()].sort((a, b) => compareCodeUnits(a.id, b.id)),
@@ -105,6 +108,23 @@ export function generatePythonCompilerArtifacts(
     detections,
     facts,
   };
+}
+
+function addPythonRoutes(
+  project: PythonProject,
+  facts: readonly SemanticFact[],
+  symbols: Map<string, CompilerSymbol>,
+  relationships: Map<string, CompilerRelationship>,
+): void {
+  const fileIds = new Map(project.files.map((file) => [file.file, file.id] as const));
+  const routeFacts = facts.filter((fact): fact is RouteDeclaredFact => fact.kind === "RouteDeclared");
+
+  for (const fact of routeFacts) {
+    const moduleId = fileIds.get(fact.file);
+    if (moduleId) {
+      addRouteFact(fact, { moduleId, language: "python", provenance: provenance() }, symbols, relationships);
+    }
+  }
 }
 
 function provenance(): CompilerSymbol["provenance"] {
@@ -566,17 +586,14 @@ function analyzeFastApi(project: PythonProject): SemanticFact[] {
       if (!HTTP_METHODS.has(method)) continue;
 
       const path = dec.arguments[0]?.replace(/['"]/g, "") ?? "/";
-      const routeId = createNodeId({
-        type: "Route",
-        name: `${method.toUpperCase()} ${path}`,
-        file: func.file,
-      });
+      const routeName = `${method.toUpperCase()}:${path}`;
+      const routeId = createNodeId({ type: "Route", name: routeName });
 
       facts.push({
         ...base,
         kind: "RouteDeclared",
         routeId,
-        name: func.name,
+        name: routeName,
         method: method.toUpperCase(),
         path,
         file: func.file,
