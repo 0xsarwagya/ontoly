@@ -521,15 +521,15 @@ importers:
         specifier: workspace:*
         version: link:../typescript
       typescript:
-        specifier: 7.0.2
-        version: 7.0.2
+        specifier: 5.9.2
+        version: 5.9.2
     devDependencies:
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7
       tsup:
         specifier: ^9.0.0
-        version: 9.0.0(postcss@8.5.35)(typescript@7.0.2)
+        version: 9.0.0(postcss@8.5.35)(typescript@5.9.2)
       vitest:
         specifier: ^5.1.0
         version: 5.1.2(@types/node@22.20.7)(vite@8.4.2(@types/node@22.20.7)(esbuild@0.28.2))
@@ -656,15 +656,15 @@ importers:
         specifier: workspace:*
         version: link:../core
       typescript:
-        specifier: 7.0.2
-        version: 7.0.2
+        specifier: 5.9.2
+        version: 5.9.2
     devDependencies:
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7
       tsup:
         specifier: ^9.0.0
-        version: 9.0.0(postcss@8.5.35)(typescript@7.0.2)
+        version: 9.0.0(postcss@8.5.35)(typescript@5.9.2)
       vitest:
         specifier: ^5.1.0
         version: 5.1.2(@types/node@22.20.7)(vite@8.4.2(@types/node@22.20.7)(esbuild@0.28.2))
@@ -2401,6 +2401,11 @@ packages:
         optional: true
       typescript:
         optional: true
+
+  typescript@5.9.2:
+    resolution: {integrity: sha512-CWBzXQrc/qOkhidw1OzBTQuYRbfyxDXJMVJ1XNwUHGROVmuaeiEm3OslpZ1RV96d7SKKjZKrSJu3+t/xlw3R9A==}
+    engines: {node: '>=14.17'}
+    hasBin: true
 
   typescript@7.0.2:
     resolution: {integrity: sha512-8FYau96o3NKOhbjKi/qNvG/W5jhzxkbdm5sj9AbZ/5T5sWqn3hJgLfGx27sRKZWTvyzCP8dLRBTf5tBTSRVUNA==}
@@ -4200,6 +4205,33 @@ snapshots:
   tslib@2.9.1:
     optional: true
 
+  tsup@9.0.0(postcss@8.5.35)(typescript@5.9.2):
+    dependencies:
+      bundle-require: 5.1.0(esbuild@0.28.2)
+      cac: 7.1.1
+      chokidar: 5.0.0
+      consola: 3.4.2
+      esbuild: 0.28.2
+      fix-dts-default-cjs-exports: 1.0.1
+      joycon: 3.1.1
+      obug: 3.0.0
+      picocolors: 1.1.1
+      postcss-load-config: 6.0.1(postcss@8.5.35)
+      resolve-from: 5.0.0
+      rollup: 4.70.0
+      source-map-js: 1.3.0
+      sucrase: 3.35.1
+      tinyexec: 1.3.1
+      tinyglobby: 0.2.17
+      tree-kill: 1.2.2
+    optionalDependencies:
+      postcss: 8.5.35
+      typescript: 5.9.2
+    transitivePeerDependencies:
+      - jiti
+      - tsx
+      - yaml
+
   tsup@9.0.0(postcss@8.5.35)(typescript@7.0.2):
     dependencies:
       bundle-require: 5.1.0(esbuild@0.28.2)
@@ -4226,6 +4258,8 @@ snapshots:
       - jiti
       - tsx
       - yaml
+
+  typescript@5.9.2: {}
 
   typescript@7.0.2:
     optionalDependencies:

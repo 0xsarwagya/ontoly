@@ -13,6 +13,9 @@ updates:
       # Types follow the oldest supported Node major (engines: node >=22).
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # The TypeScript analyzers run on the JavaScript compiler API, which TypeScript 7 removed.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
