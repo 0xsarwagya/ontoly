@@ -11,6 +11,15 @@ is mandatory: MCP returns deterministic graph facts and the LLM-facing
 workflow must preserve evidence, confidence, and explicit fallback behavior.
 Non-LLM tools may call the same capabilities directly.
 
+## MCP server
+
+`ontoly mcp` serves these capabilities to agents over the Model Context
+Protocol: JSON-RPC 2.0 on stdio, answering `initialize`, `ping`, `tools/list`
+and `tools/call`. Each capability is a tool with its input schema. A tool
+result is one text item holding the capability response as JSON, with
+`isError` set when the capability rejected its input. Setup for agents is in
+[MCP](getting-started/mcp.mdx).
+
 ## Runtime
 
 ```ts

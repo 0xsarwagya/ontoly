@@ -4,11 +4,41 @@ description: "Expose graph-backed capabilities to AI agents."
 order: 4
 ---
 
-Start the local capability runtime:
+Start the local MCP server on stdio:
 
 ```sh
 ontoly mcp
 ```
+
+`ontoly mcp` speaks the Model Context Protocol (JSON-RPC 2.0 over stdio), so
+any MCP client can start it. Each capability is an MCP tool. Run it from the
+repository root, or pass the root as an argument.
+
+Claude Code:
+
+```sh
+claude mcp add ontoly -- ontoly mcp /path/to/repo
+```
+
+Clients configured with JSON (Cursor, Claude Desktop, VS Code and others):
+
+```json
+{
+  "mcpServers": {
+    "ontoly": {
+      "command": "ontoly",
+      "args": ["mcp", "/path/to/repo"]
+    }
+  }
+}
+```
+
+Run `ontoly build .` first so the server reads a saved graph instead of
+building one in memory at start. The server reloads the graph when
+`ontoly build` rewrites it, and every response says whether the graph is stale.
+
+Scripts can still send one `{"capability": "...", "input": {...}}` request
+per line and read one JSON response per line.
 
 List the capability names available in the current runtime:
 

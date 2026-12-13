@@ -87,4 +87,21 @@ describe.skipIf(!existsSync(cli))("CLI input handling", () => {
 
     expect(JSON.parse(String(result.stdout)).capability).toBe("GraphStatistics");
   });
+
+  it("speaks MCP JSON-RPC: initialize, tools/list and tools/call", () => {
+    const messages = [
+      { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {} } },
+      { jsonrpc: "2.0", method: "notifications/initialized" },
+      { jsonrpc: "2.0", id: 2, method: "tools/list" },
+      { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "GraphStatistics", arguments: {} } },
+    ];
+    const result = runCli(["mcp"], messages.map((message) => JSON.stringify(message)).join("\n"));
+    const [initialize, toolList, toolCall] = String(result.stdout).trim().split("\n").map((line) => JSON.parse(line));
+
+    expect({
+      protocolVersion: initialize.result.protocolVersion,
+      listsGraphStatistics: toolList.result.tools.some((tool: { readonly name: string }) => tool.name === "GraphStatistics"),
+      calledCapability: JSON.parse(toolCall.result.content[0].text).capability,
+    }).toEqual({ protocolVersion: "2025-06-18", listsGraphStatistics: true, calledCapability: "GraphStatistics" });
+  });
 });

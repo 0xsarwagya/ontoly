@@ -380,6 +380,9 @@ pnpm ontoly mcp --list
 pnpm ontoly mcp
 ```
 
+`ontoly mcp` is a stdio MCP server, so agents can add it directly, for example
+`claude mcp add ontoly -- ontoly mcp /path/to/repo`.
+
 Representative capabilities:
 
 - `GraphStatistics`

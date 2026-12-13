@@ -115,7 +115,17 @@ import {
   type SemanticIndex,
   type SemanticSearchResult,
 } from "@0xsarwagya/ontoly-core";
-import { createMcpRuntime, McpCapabilityError, type McpCapabilityName, type McpRuntime } from "@0xsarwagya/ontoly-mcp";
+import {
+  answerJsonRpcMessage,
+  createMcpRuntime,
+  isJsonRpcMessage,
+  McpCapabilityError,
+  type McpCapabilityName,
+  type McpCapabilityRequest,
+  type McpRuntime,
+  type McpToolOutcome,
+  type McpToolServer,
+} from "@0xsarwagya/ontoly-mcp";
 import { createInteractiveHtmlGraph } from "@0xsarwagya/ontoly-plugin-html";
 import { createQueryEngine, type GraphStatistics, type GraphTraversal } from "@0xsarwagya/ontoly-query";
 import type { TypeScriptProject } from "@0xsarwagya/ontoly-typescript";
@@ -1399,16 +1409,41 @@ async function mcpCommand(cli: ParsedCli): Promise<void> {
     async () => createMcpRuntimeForGraph(cli, root, directory, await loadGraph({ root, directory })),
   );
 
-  process.stderr.write("info    Ontoly MCP runtime started. Send one JSON request per line.\n");
-
-  for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
-    if (line.trim()) {
+  const toolServer: McpToolServer = {
+    serverInfo: { name: "ontoly", version: cliVersion() },
+    listTools: async () => (await getRuntimeForGraphOnDisk()).capabilities,
+    callTool: async (name, input) => {
       // Checked per request: sources change while the server runs, and the graph file's mtime does not show it.
       const freshness = checkGraphFreshness(root, directory);
-      const response = executeMcpRequestLine(await getRuntimeForGraphOnDisk(), line);
-      process.stdout.write(`${JSON.stringify(attachOutputMetadata(response, await freshness))}\n`);
+      const outcome = executeMcpRequest(await getRuntimeForGraphOnDisk(), { capability: name as McpCapabilityName, input });
+      return { ...outcome, payload: attachOutputMetadata(outcome.payload, await freshness) };
+    },
+  };
+
+  process.stderr.write("info    Ontoly MCP server started on stdio. Send MCP JSON-RPC, or one {capability, input} request per line.\n");
+
+  for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+    const reply = line.trim() ? await answerMcpLine(toolServer, line) : undefined;
+    if (reply !== undefined) {
+      process.stdout.write(`${JSON.stringify(reply)}\n`);
     }
   }
+}
+
+async function answerMcpLine(server: McpToolServer, line: string): Promise<unknown> {
+  let message: unknown;
+  try {
+    message = JSON.parse(line);
+  } catch (error) {
+    return attachOutputMetadata(serializeMcpError(error), undefined);
+  }
+
+  if (isJsonRpcMessage(message)) {
+    return answerJsonRpcMessage(server, message);
+  }
+
+  const request = (message ?? {}) as { readonly capability?: unknown; readonly input?: unknown };
+  return (await server.callTool(String(request.capability), toJsonObject(request.input) ?? {})).payload;
 }
 
 async function createMcpRuntimeForGraph(
@@ -1451,18 +1486,11 @@ async function readGraphModifiedTime(paths: GraphArtifactPaths): Promise<number 
   return stats?.mtimeMs;
 }
 
-function executeMcpRequestLine(runtime: McpRuntime, line: string): unknown {
+function executeMcpRequest(runtime: McpRuntime, request: McpCapabilityRequest): McpToolOutcome {
   try {
-    const request = JSON.parse(line) as {
-      readonly capability: McpCapabilityName;
-      readonly input?: unknown;
-    };
-    return runtime.execute({
-      capability: request.capability,
-      input: toJsonObject(request.input),
-    });
+    return { payload: runtime.execute(request), isError: false };
   } catch (error) {
-    return serializeMcpError(error);
+    return { payload: serializeMcpError(error), isError: true };
   }
 }
 
