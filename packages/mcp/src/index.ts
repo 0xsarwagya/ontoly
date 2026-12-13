@@ -33,6 +33,8 @@ import {
 } from "@0xsarwagya/ontoly-enhancer-history";
 import { createQueryEngine, type GraphTraversal, type QueryEngine } from "@0xsarwagya/ontoly-query";
 
+export * from "./json-rpc";
+
 const LEGACY_MCP_CAPABILITIES = [
   "FindFunction",
   "FindNode",
