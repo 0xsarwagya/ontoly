@@ -32,7 +32,7 @@
     "@0xsarwagya/ontoly-core": "workspace:*",
     "@0xsarwagya/ontoly-semantic": "workspace:*",
     "@0xsarwagya/ontoly-typescript": "workspace:*",
-    "typescript": "5.9.2"
+    "typescript": "7.0.2"
   },
   "publishConfig": {
     "access": "public"
