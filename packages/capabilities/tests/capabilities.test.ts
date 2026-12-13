@@ -23,6 +23,9 @@ const EXPECTED_IMPLEMENTATION_PLAN_STAGES = [
   "plan",
 ] as const;
 
+const HUB_ID = "fn:src/hub.ts:assertStatus";
+const HUB_CALLER_COUNT = 40;
+const PER_NODE_EDGE_LIMIT = 32;
 const SLEEP_DURATION_THRESHOLDS_QUERY = "sleep duration thresholds";
 const SLEEP_DURATION_THRESHOLD_EVIDENCE_IDS = [
   "model:SleepDurationThreshold",
@@ -135,6 +138,14 @@ describe("semantic capability engine", () => {
       nodeLimit: 20,
       edgeLimit: 40,
     });
+  });
+
+  it("counts every caller of a hub and keeps walking past its per-node edge cap", () => {
+    const result = createCapabilityEngine(hubGraph()).execute("ImpactAnalysis", { id: HUB_ID });
+
+    expect(result.summary).toContain(
+      `has ${HUB_CALLER_COUNT} direct dependent(s) and ${PER_NODE_EDGE_LIMIT} dependent node(s)`,
+    );
   });
 
   it("plans implementation from deterministic graph touchpoints", () => {
@@ -671,6 +682,17 @@ function graph(): SoftwareGraph {
       edge("REFERENCES", "method:ImplementationPlanningService.createPlan", "model:ImplementationPlan"),
     ],
     fileCount: 20,
+  });
+}
+
+function hubGraph(): SoftwareGraph {
+  const callerIds = Array.from({ length: HUB_CALLER_COUNT }, (_, index) => `fn:src/caller-${index}.ts:run`);
+
+  return createSoftwareGraph({
+    repository: { root: "/repo", name: "repo" },
+    nodes: [HUB_ID, ...callerIds].map((id) => ({ id, type: "Function" as const, name: id })),
+    edges: callerIds.map((callerId) => edge("CALLS", callerId, HUB_ID)),
+    fileCount: callerIds.length + 1,
   });
 }
 
