@@ -529,9 +529,15 @@ function impactAnalysis(context: CapabilityContext, input: CapabilityInput): Cap
     .slice(0, settings.edgeLimit);
   const groups = groupNodes(nodes);
   const truncated = dependents.truncated || dependencies.truncated || expanded.truncated || allNodes.length > nodes.length || allEdges.length > edges.length;
+  const targetId = resolved.node.id;
+  const directDependentCount = new Set(
+    context.query.incoming(targetId, DEPENDENCY_RELATIONSHIPS)
+      .map((edge) => edge.from)
+      .filter((id) => id !== targetId),
+  ).size;
 
   return result(context, {
-    summary: `${resolved.node.name} has ${dependents.nodes.length - 1} dependent node(s) within ${mode} impact mode; ${nodes.length} graph node(s) are in the deterministic scope${truncated ? " after budget limits" : ""}.`,
+    summary: `${resolved.node.name} has ${directDependentCount} direct dependent(s) and ${dependents.nodes.length - 1} dependent node(s) within ${mode} impact mode; ${nodes.length} graph node(s) are in the deterministic scope${truncated ? " after budget limits" : ""}.`,
     evidence: [
       pathEvidence("Dependent traversal identifies consumers that may break.", dependents.nodes, dependents.edges),
       pathEvidence("Dependency traversal identifies required implementation boundaries.", dependencies.nodes, dependencies.edges),
@@ -548,7 +554,7 @@ function impactAnalysis(context: CapabilityContext, input: CapabilityInput): Cap
       budget: budgetStatistics(budget, [dependents, dependencies, expanded], truncated),
       unboundedNodeCount: allNodes.length,
       unboundedEdgeCount: allEdges.length,
-      directDependents: Math.max(0, dependents.nodes.length - 1),
+      directDependents: directDependentCount,
       relationshipCounts: countEdges(edges),
       architecturalGroups: countGroups(groups),
       blastRadius: blastRadius(nodes.length),
@@ -1649,7 +1655,7 @@ function walkBoundary(
     reason = "NODE_BUDGET_EXCEEDED";
   }
 
-  while (queue.length > 0) {
+  traversal: while (queue.length > 0) {
     if (timeExceeded(budget)) {
       truncated = true;
       reason = "TIME_BUDGET_EXCEEDED";
@@ -1676,13 +1682,13 @@ function walkBoundary(
       if (timeExceeded(budget)) {
         truncated = true;
         reason = "TIME_BUDGET_EXCEEDED";
-        break;
+        break traversal;
       }
       if (!edgeMap.has(edge.id)) {
         if (edgeMap.size >= budget.maxEdges) {
           truncated = true;
           reason = "EDGE_BUDGET_EXCEEDED";
-          break;
+          break traversal;
         }
         edgeMap.set(edge.id, edge);
       }
@@ -1694,7 +1700,7 @@ function walkBoundary(
         if (nodeMap.size >= budget.maxNodes) {
           truncated = true;
           reason = "NODE_BUDGET_EXCEEDED";
-          break;
+          break traversal;
         }
         const next = context.query.findNode(nextId);
         if (!next) {
@@ -1704,12 +1710,6 @@ function walkBoundary(
         queue.push({ node: next, depth: current.depth + 1 });
         maxDepthReached = Math.max(maxDepthReached, current.depth + 1);
       }
-      if (truncated) {
-        break;
-      }
-    }
-    if (truncated) {
-      break;
     }
   }
 
