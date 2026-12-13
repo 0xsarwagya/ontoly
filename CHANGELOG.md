@@ -2,6 +2,12 @@
 
 All notable Ontoly changes are tracked here.
 
+## Unreleased
+
+### Fixed
+
+- **One edge to a missing node no longer fails the whole build.** `ontoly build` refused to write any graph when a relationship pointed at a node that was never created, so Next.js apps with a root `middleware.ts` and Drizzle schemas built nothing ("Built 0 nodes") while read commands rebuilt the graph in memory on every run. The graph builder now drops such relationships and records one `GRAPH_DANGLING_RELATIONSHIPS_DROPPED` warning with the count and up to 5 examples. Next.js and Nuxt global middleware no longer point at a `route:ALL:/` that no analyzer declares, and Drizzle tables no longer reference a variable id. A 231-file Next.js console and an 8,507-file Payload monorepo now build (3,032 and 69,451 nodes).
+
 ## 1.4.0
 
 ### Added

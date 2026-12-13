@@ -167,7 +167,7 @@ export interface MiddlewareRegisteredFact extends BaseSemanticFact {
   readonly middlewareId: string;
   readonly name: string;
   readonly file: string;
-  readonly routeId: string;
+  readonly routeId?: string | undefined;
   readonly authorization: boolean;
 }
 
@@ -1392,6 +1392,10 @@ function addSemanticFacts(
         },
         provenance: provenance(fact.analyzerId),
       });
+      if (!fact.routeId) {
+        continue;
+      }
+
       addRelationship(relationships, {
         type: "USES",
         from: fact.routeId,
@@ -1805,7 +1809,6 @@ function analyzeNextJsRoutes(project: TypeScriptProject, analyzerId: string): re
         middlewareId: createNodeId({ type: "Middleware", file: path, name: "NextMiddleware" }),
         name: "NextMiddleware",
         file: path,
-        routeId: createNodeId({ type: "Route", name: "ALL:/" }),
         authorization: false,
       });
     }
@@ -2165,7 +2168,6 @@ function analyzeDrizzle(project: TypeScriptProject, analyzerId: string): readonl
       providerId: createNodeId({ type: "Provider", file: variable.file, name: variable.name }),
       name: variable.name,
       file: variable.file,
-      classId: variable.id,
       providerKind: "class",
       metadata: { tableName: variable.name, providerRole: "table", orm: "drizzle", definedBy: short },
     });
@@ -2423,7 +2425,6 @@ function analyzeNuxtRoutes(project: TypeScriptProject, analyzerId: string): read
         middlewareId: createNodeId({ type: "Middleware", file: file.file, name: middlewareName }),
         name: middlewareName,
         file: file.file,
-        routeId: createNodeId({ type: "Route", name: "ALL:/" }),
         authorization: isAuthorizationName(middlewareName),
       });
     }
