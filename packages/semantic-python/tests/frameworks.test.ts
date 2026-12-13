@@ -6,6 +6,7 @@ import {
   createTensorFlowAnalyzer,
   createHuggingFaceAnalyzer,
   createScikitLearnAnalyzer,
+  generatePythonCompilerArtifacts,
   type PythonFrameworkAnalyzer,
 } from "@0xsarwagya/ontoly-semantic-python";
 import { analyzePythonProject } from "@0xsarwagya/ontoly-python";
@@ -140,6 +141,23 @@ async def create_user(user: UserCreate):
     expect(routes).toHaveLength(2);
     expect(routes[0]!.kind === "RouteDeclared" && routes[0]!.method).toBe("GET");
     expect(routes[1]!.kind === "RouteDeclared" && routes[1]!.method).toBe("POST");
+  });
+
+  it("puts FastAPI routes in the graph, bound to their handlers", () => {
+    const project = analyzeSource(`
+from fastapi import FastAPI
+
+app = FastAPI()
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+`);
+    const routeEdges = generatePythonCompilerArtifacts({ project }).relationships
+      .filter((relationship) => relationship.from === "route:GET:/health")
+      .map((relationship) => `${relationship.type} ${relationship.to}`);
+
+    expect(routeEdges.sort()).toEqual(["HANDLES fn:app.py:health", "REGISTERED_IN framework:FastAPI"]);
   });
 
   it("identifies Pydantic models", () => {
