@@ -1,4 +1,5 @@
 import {
+  compareCodeUnits,
   createEdgeId,
   createSoftwareGraph,
   type JsonObject,
@@ -13,6 +14,7 @@ import type {
   CompilerSymbol,
   GraphBuildInput,
 } from "../types";
+import { compilerDiagnostic } from "../diagnostics/index";
 
 export function createCompilerGraphBuilder(): CompilerGraphBuilder {
   const nodes = new Map<string, SoftwareGraphNode>();
@@ -78,14 +80,34 @@ function buildGraph(
   edges: ReadonlyMap<string, SoftwareGraphEdge>,
   diagnostics: ReadonlyMap<string, SoftwareGraphDiagnostic>,
 ): SoftwareGraph {
+  const connectedEdges = [...edges.values()].filter((edge) => nodes.has(edge.from) && nodes.has(edge.to));
+  const danglingEdges = [...edges.values()].filter((edge) => !nodes.has(edge.from) || !nodes.has(edge.to));
+  const danglingDiagnostics = danglingEdges.length > 0 ? [danglingEdgesDiagnostic(danglingEdges)] : [];
+
   return createSoftwareGraph({
     repository: input.repository,
     nodes: [...nodes.values()],
-    edges: [...edges.values()],
-    diagnostics: [...diagnostics.values()],
+    edges: connectedEdges,
+    diagnostics: [...diagnostics.values(), ...danglingDiagnostics],
     fileCount: input.fileCount,
     parserVersions: input.parserVersions ?? {},
     durationMs: input.durationMs,
+  });
+}
+
+const MAX_DANGLING_EDGE_EXAMPLES = 5;
+
+function danglingEdgesDiagnostic(danglingEdges: readonly SoftwareGraphEdge[]): SoftwareGraphDiagnostic {
+  const examples = danglingEdges
+    .map((edge) => `${edge.type} ${edge.from} -> ${edge.to}`)
+    .sort(compareCodeUnits)
+    .slice(0, MAX_DANGLING_EDGE_EXAMPLES);
+
+  return compilerDiagnostic({
+    code: "GRAPH_DANGLING_RELATIONSHIPS_DROPPED",
+    severity: "warning",
+    message: `Dropped ${danglingEdges.length} relationship(s) whose source or target is not in the graph, such as ${examples.join(", ")}.`,
+    metadata: { droppedCount: danglingEdges.length, examples },
   });
 }
 

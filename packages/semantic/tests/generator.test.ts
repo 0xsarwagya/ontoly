@@ -236,6 +236,22 @@ describe("semantic generator", () => {
     expect(routes).toEqual(["GET:/", "GET:/docs/:slug*"]);
   });
 
+  it("links Next.js middleware to no route that the graph lacks", async () => {
+    const artifacts = await artifactsFor({
+      "app/page.tsx": "export default function Home() { return null; }\n",
+      "middleware.ts": [
+        "import { NextResponse } from 'next/server';",
+        "export function middleware() { return NextResponse.next(); }",
+      ].join("\n"),
+    });
+    const symbolIds = new Set(artifacts.symbols.map((symbol) => symbol.id));
+    const middlewareEdgeEnds = artifacts.relationships
+      .filter((relationship) => relationship.to.startsWith("middleware:") || relationship.from.startsWith("middleware:"))
+      .flatMap((relationship) => [relationship.from, relationship.to]);
+
+    expect(middlewareEdgeEnds.filter((id) => !symbolIds.has(id))).toEqual([]);
+  });
+
   it("does not take an Express setting read for a route", async () => {
     const routes = await declaredRoutes({
       "src/server.ts": [
@@ -251,16 +267,20 @@ describe("semantic generator", () => {
 });
 
 async function declaredRoutes(files: Readonly<Record<string, string>>): Promise<readonly string[]> {
+  return (await artifactsFor(files)).facts
+    .filter((fact) => fact.kind === "RouteDeclared")
+    .map((fact) => fact.name)
+    .sort();
+}
+
+async function artifactsFor(files: Readonly<Record<string, string>>): Promise<ReturnType<typeof generateCompilerArtifacts>> {
   const root = await mkdtemp(join(tmpdir(), "ontoly-semantic-routes-"));
   for (const [file, source] of Object.entries(files)) {
     await mkdir(join(root, file, ".."), { recursive: true });
     await writeFile(join(root, file), source, "utf8");
   }
   const project = analyzeTypeScriptProject({ root, files: Object.keys(files) });
-  return generateCompilerArtifacts({ project }).facts
-    .filter((fact) => fact.kind === "RouteDeclared")
-    .map((fact) => fact.name)
-    .sort();
+  return generateCompilerArtifacts({ project });
 }
 
 async function createNestFixture(): Promise<string> {
