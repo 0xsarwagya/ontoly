@@ -32,13 +32,13 @@
     "@0xsarwagya/ontoly-core": "workspace:*",
     "@0xsarwagya/ontoly-semantic": "workspace:*",
     "@0xsarwagya/ontoly-typescript": "workspace:*",
-    "typescript": "5.9.2"
+    "typescript": "5.9.3"
   },
   "publishConfig": {
     "access": "public"
   },
   "devDependencies": {
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "tsup": "^9.0.0",
     "vitest": "^5.1.0"
   },
