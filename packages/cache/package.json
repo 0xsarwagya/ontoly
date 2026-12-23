@@ -33,9 +33,9 @@
     "access": "public"
   },
   "devDependencies": {
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "tsup": "^9.0.0",
-    "typescript": "7.0.2"
+    "typescript": "5.9.3"
   },
   "bugs": {
     "url": "https://github.com/0xsarwagya/ontoly/issues"
