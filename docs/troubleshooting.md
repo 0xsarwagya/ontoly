@@ -50,21 +50,16 @@ ontoly coverage .
 
 ## A build runs out of memory
 
-Memory grows with the amount of TypeScript, JavaScript, Python, and Go source.
-These estimates come from a 13,652-file TypeScript monorepo:
+Memory grows with the amount of source. A TypeScript monorepo with 13,652 files
+and 49 MB of source builds with a Node.js heap of 3.2 GB; a small repository
+needs a few hundred MB.
 
-| Source | Node.js heap |
-| --- | --- |
-| up to 40 MB | Node's default on a machine with 16 GB or more |
-| 50 MB | about 3.2 GB |
-| 100 MB | about 6.2 GB |
+`ontoly build` can use up to three quarters of the memory the machine or
+container has. It takes only what the repository needs, and you don't have to
+set anything.
 
-`ontoly build` measures the source first. If Node's default heap could be too
-small, it runs the build again with a larger one, using at most three quarters
-of the memory the machine or container has. You don't need to set anything.
-
-`ONTOLY4002` means the repository needs more than that. Build on a machine with
-more memory, or skip directories you don't need in `ontoly.config.ts`:
+`ONTOLY4003` means that was not enough. Build on a machine with more memory, or
+skip directories you don't need in `ontoly.config.ts`:
 
 ```ts
 export default {
@@ -72,14 +67,18 @@ export default {
 };
 ```
 
-`ONTOLY4003` means the larger heap was still too small. Run the command from the
-error, which sets the heap size yourself:
+To set the limit yourself, in MB, use Node's own option. Ontoly then leaves it
+as it is:
 
 ```sh
 NODE_OPTIONS=--max-old-space-size=8192 ontoly build .
 ```
 
-A heap size you set in `NODE_OPTIONS` is always used as it is.
+In PowerShell:
+
+```powershell
+$env:NODE_OPTIONS = "--max-old-space-size=8192"; ontoly build .
+```
 
 ## Validation fails locally
 

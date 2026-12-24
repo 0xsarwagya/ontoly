@@ -138,7 +138,7 @@ import {
   type SkillValidationReport,
 } from "./skills";
 import { checkInstallDrift } from "./install-drift";
-import { formatHeapCommand, planBuildMemory, runWithHeap, type BuildMemoryPlan } from "./build-memory";
+import { findHeapLimit, readBuildThreadTask, runBuildThread } from "./build-memory";
 import { createOntolyOutputBundle, type OntolyOutputBundle } from "./output";
 
 interface ParsedCli {
@@ -147,10 +147,13 @@ interface ParsedCli {
   readonly flags: ReadonlyMap<string, string | boolean>;
 }
 
-interface PreparedRepository {
+interface RepositoryLocation {
   readonly root: string;
   readonly outputRoot: string;
   readonly source: RepositorySource;
+}
+
+interface PreparedRepository extends RepositoryLocation {
   readonly cleanup: () => Promise<void>;
 }
 
@@ -471,45 +474,35 @@ async function initCommand(cli: ParsedCli): Promise<void> {
 }
 
 async function buildCommand(cli: ParsedCli): Promise<void> {
-  const repository = await prepareRepository(cli);
-  const memoryPlan = await planBuildMemory(repository.root);
+  const threadRepository = readBuildThreadTask<RepositoryLocation>();
 
-  if (memoryPlan.kind === "current-heap") {
-    await buildRepository(cli, repository);
+  if (threadRepository) {
+    await buildRepository(cli, threadRepository);
     return;
   }
 
-  await repository.cleanup();
-  await buildWithLargerHeap(cli, memoryPlan, repository);
+  const { cleanup, ...repository } = await prepareRepository(cli);
+  const heapLimitMb = findHeapLimit();
+
+  try {
+    if (heapLimitMb === undefined) {
+      await buildRepository(cli, repository);
+    } else {
+      await buildRepositoryInThread(heapLimitMb, repository);
+    }
+  } finally {
+    await cleanup();
+  }
 }
 
-async function buildWithLargerHeap(
-  cli: ParsedCli,
-  memoryPlan: Exclude<BuildMemoryPlan, { readonly kind: "current-heap" }>,
-  repository: PreparedRepository,
-): Promise<void> {
-  const isRootPrompted = repository.source.kind === "local" && repository.root !== rootFromCli(cli);
-  const cliArguments = isRootPrompted
-    ? [...process.argv.slice(2), "--root", repository.root]
-    : process.argv.slice(2);
-
-  if (memoryPlan.kind === "insufficient-memory") {
-    const { requiredHeapMb, machineMemoryMb } = memoryPlan;
-    throw new OntolyCliError({
-      code: "ONTOLY4002",
-      message: `This repository needs a Node.js heap of about ${requiredHeapMb} MB, too much for the ${machineMemoryMb} MB of memory available here.`,
-      suggestion: `Build on a machine with more memory, skip directories with \`exclude\` in ontoly.config.ts, or try anyway: ${formatHeapCommand(requiredHeapMb, cliArguments)}`,
-      docs: "docs/troubleshooting.md#a-build-runs-out-of-memory",
-    });
-  }
-
-  const result = await runWithHeap(memoryPlan.heapMb, cliArguments);
+async function buildRepositoryInThread(heapLimitMb: number, repository: RepositoryLocation): Promise<void> {
+  const result = await runBuildThread(import.meta.url, heapLimitMb, repository);
 
   if (result.kind === "out-of-memory") {
     throw new OntolyCliError({
       code: "ONTOLY4003",
-      message: `The build ran out of memory with a Node.js heap of ${memoryPlan.heapMb} MB.`,
-      suggestion: `Try a larger heap: ${formatHeapCommand(memoryPlan.heapMb * 2, cliArguments)}`,
+      message: `The build ran out of memory with a heap limit of ${heapLimitMb} MB, the most it uses on this machine.`,
+      suggestion: "Skip directories with `exclude` in ontoly.config.ts, or build on a machine with more memory.",
       docs: "docs/troubleshooting.md#a-build-runs-out-of-memory",
     });
   }
@@ -517,139 +510,135 @@ async function buildWithLargerHeap(
   process.exitCode = result.exitCode;
 }
 
-async function buildRepository(cli: ParsedCli, repository: PreparedRepository): Promise<void> {
+async function buildRepository(cli: ParsedCli, repository: RepositoryLocation): Promise<void> {
   const outputDir = outputDirectoryForRepository(repository, flagString(cli, "output", "ontoly-output"));
   const writeCompilerArtifacts = !isOntolyOutputDirectory(outputDir);
   const isCompilerCacheEnabled = repository.source.kind === "local" && !flagBoolean(cli, "no-cache");
   let bundle: OntolyOutputBundle | undefined;
 
-  try {
-    const result = await buildSoftwareGraphWithArtifacts({
-      root: repository.root,
-      outputDir,
-      write: repository.source.kind === "local" ? writeCompilerArtifacts : false,
-      mode: flagBoolean(cli, "no-cache") ? "clean" : "incremental",
-      cache: isCompilerCacheEnabled,
-      cacheDir: compilerCacheDirectory(repository),
-      workers: cli.flags.has("workers") ? flagNumber(cli, "workers", 1) : undefined,
-      onProgress: createBuildProgressListener(cli),
-      passes: await compilerPasses(),
+  const result = await buildSoftwareGraphWithArtifacts({
+    root: repository.root,
+    outputDir,
+    write: repository.source.kind === "local" ? writeCompilerArtifacts : false,
+    mode: flagBoolean(cli, "no-cache") ? "clean" : "incremental",
+    cache: isCompilerCacheEnabled,
+    cacheDir: compilerCacheDirectory(repository),
+    workers: cli.flags.has("workers") ? flagNumber(cli, "workers", 1) : undefined,
+    onProgress: createBuildProgressListener(cli),
+    passes: await compilerPasses(),
+  });
+  const graph = result.graph ? graphForRepositorySource(result.graph, repository.source) : undefined;
+  const semanticModel = semanticModelFromCompilerProducts(result.products, repository.source);
+  const sourceSnapshot = repository.source.kind === "local" ? result.sourceSnapshot : undefined;
+  let artifacts = result.artifacts;
+
+  if (graph && result.status !== "failed" && writeCompilerArtifacts && repository.source.kind === "remote") {
+    artifacts = await writeGraphArtifacts(graph, {
+      root: repository.outputRoot,
+      directory: outputDir,
     });
-    const graph = result.graph ? graphForRepositorySource(result.graph, repository.source) : undefined;
-    const semanticModel = semanticModelFromCompilerProducts(result.products, repository.source);
-    const sourceSnapshot = repository.source.kind === "local" ? result.sourceSnapshot : undefined;
-    let artifacts = result.artifacts;
+  }
 
-    if (graph && result.status !== "failed" && writeCompilerArtifacts && repository.source.kind === "remote") {
-      artifacts = await writeGraphArtifacts(graph, {
-        root: repository.outputRoot,
-        directory: outputDir,
-      });
-    }
-
-    if (!graph || result.status === "failed") {
-      if (flagBoolean(cli, "json")) {
-        writeJsonOutput({
-          status: result.status,
-          source: sourceSummary(repository.source),
-          files: result.discovery.files.length,
-          nodes: 0,
-          edges: 0,
-          diagnostics: result.diagnostics.length,
-          diagnosticEntries: result.diagnostics,
-          artifacts,
-          cache: serializeCompilerCache(result.cache),
-          profile: result.profile,
-        });
-      } else {
-        logger.info(`Indexed ${result.discovery.files.length} files`);
-        logger.info("Built 0 nodes");
-        logger.info("Generated 0 relationships");
-        for (const diagnostic of result.diagnostics) {
-          const location = diagnostic.span?.file ? ` (${diagnostic.span.file})` : "";
-          const line = `[${diagnostic.code}] ${diagnostic.message}${location}`;
-          if (diagnostic.severity === "error") {
-            logger.error(line);
-          } else {
-            logger.warning(line);
-          }
-        }
-      }
-      logger.error("Build failed before a validated Software Graph was produced");
-      process.exitCode = 1;
-      return;
-    }
-
-    if (shouldWriteOutputBundle(cli, outputDir)) {
-      bundle = await writeOutputBundle({
-        outputRoot: repository.outputRoot,
-        outputDir: outputDirectoryForRepository(
-          repository,
-          flagString(cli, "bundle-output", isOntolyOutputDirectory(outputDir) ? outputDir : "ontoly-output"),
-        ),
-        graph,
-        semanticModel,
-        sourceSnapshot,
-        cli,
-        source: repository.source,
-        sharedFiles: findSharedBundleFiles(repository, isCompilerCacheEnabled),
-      });
-    }
-
+  if (!graph || result.status === "failed") {
     if (flagBoolean(cli, "json")) {
       writeJsonOutput({
         status: result.status,
         source: sourceSummary(repository.source),
         files: result.discovery.files.length,
-        nodes: graph.nodes.length,
-        edges: graph.edges.length,
-        diagnostics: graph.diagnostics.length,
-        hash: graph.metadata.deterministicHash,
+        nodes: 0,
+        edges: 0,
+        diagnostics: result.diagnostics.length,
+        diagnosticEntries: result.diagnostics,
         artifacts,
-        outputBundle: bundle ? {
-          directory: bundle.directory,
-          files: bundle.files.length,
-          communities: bundle.communities.length,
-        } : undefined,
         cache: serializeCompilerCache(result.cache),
         profile: result.profile,
       });
-      process.exitCode = result.status === "success" ? 0 : 1;
-      return;
-    }
-
-    if (repository.source.kind === "remote") {
-      logger.info(`Remote: ${repository.source.remote}`);
-    }
-    logger.info(`Indexed ${result.discovery.files.length} files`);
-    logger.info(`Built ${graph.nodes.length} nodes${formatCounts(graph.nodes.map((node) => node.type))}`);
-    logger.info(`Generated ${graph.edges.length} relationships${formatCounts(graph.edges.map((edge) => edge.type))}`);
-
-    const duration = result.profile.durationMs;
-    logger.success("Built Software Graph");
-    logger.info(`Diagnostics: ${graph.diagnostics.length}`);
-    logger.info(`Hash: ${graph.metadata.deterministicHash}`);
-    logger.info(`Compiler cache: ${result.cache.hit ? "hit" : result.cache.reason}`);
-    logger.success(`Build completed in ${(duration / 1000).toFixed(2)}s`);
-
-    if (artifacts) {
-      logger.info(`Graph: ${artifacts.graph}`);
-      logger.info(`Diagnostics: ${artifacts.diagnostics}`);
-      logger.info(`Semantic Index: ${artifacts.semanticIndex}`);
-      logger.info(`Statistics: ${artifacts.statistics}`);
-    }
-
-    if (bundle) {
-      logger.info(`Output bundle: ${bundle.directory}`);
-      logger.info(`Output files: ${bundle.files.length}`);
-      logger.info(`Communities: ${bundle.communities.length}`);
-      if (!flagBoolean(cli, "no-html")) {
-        logger.info(`HTML: ${bundle.directory}/html/graph.html`);
-        logger.info(`HTML architecture: ${bundle.directory}/html/architecture.html`);
+    } else {
+      logger.info(`Indexed ${result.discovery.files.length} files`);
+      logger.info("Built 0 nodes");
+      logger.info("Generated 0 relationships");
+      for (const diagnostic of result.diagnostics) {
+        const location = diagnostic.span?.file ? ` (${diagnostic.span.file})` : "";
+        const line = `[${diagnostic.code}] ${diagnostic.message}${location}`;
+        if (diagnostic.severity === "error") {
+          logger.error(line);
+        } else {
+          logger.warning(line);
+        }
       }
     }
-  } finally {
-    await repository.cleanup();
+    logger.error("Build failed before a validated Software Graph was produced");
+    process.exitCode = 1;
+    return;
+  }
+
+  if (shouldWriteOutputBundle(cli, outputDir)) {
+    bundle = await writeOutputBundle({
+      outputRoot: repository.outputRoot,
+      outputDir: outputDirectoryForRepository(
+        repository,
+        flagString(cli, "bundle-output", isOntolyOutputDirectory(outputDir) ? outputDir : "ontoly-output"),
+      ),
+      graph,
+      semanticModel,
+      sourceSnapshot,
+      cli,
+      source: repository.source,
+      sharedFiles: findSharedBundleFiles(repository, isCompilerCacheEnabled),
+    });
+  }
+
+  if (flagBoolean(cli, "json")) {
+    writeJsonOutput({
+      status: result.status,
+      source: sourceSummary(repository.source),
+      files: result.discovery.files.length,
+      nodes: graph.nodes.length,
+      edges: graph.edges.length,
+      diagnostics: graph.diagnostics.length,
+      hash: graph.metadata.deterministicHash,
+      artifacts,
+      outputBundle: bundle ? {
+        directory: bundle.directory,
+        files: bundle.files.length,
+        communities: bundle.communities.length,
+      } : undefined,
+      cache: serializeCompilerCache(result.cache),
+      profile: result.profile,
+    });
+    process.exitCode = result.status === "success" ? 0 : 1;
+    return;
+  }
+
+  if (repository.source.kind === "remote") {
+    logger.info(`Remote: ${repository.source.remote}`);
+  }
+  logger.info(`Indexed ${result.discovery.files.length} files`);
+  logger.info(`Built ${graph.nodes.length} nodes${formatCounts(graph.nodes.map((node) => node.type))}`);
+  logger.info(`Generated ${graph.edges.length} relationships${formatCounts(graph.edges.map((edge) => edge.type))}`);
+
+  const duration = result.profile.durationMs;
+  logger.success("Built Software Graph");
+  logger.info(`Diagnostics: ${graph.diagnostics.length}`);
+  logger.info(`Hash: ${graph.metadata.deterministicHash}`);
+  logger.info(`Compiler cache: ${result.cache.hit ? "hit" : result.cache.reason}`);
+  logger.success(`Build completed in ${(duration / 1000).toFixed(2)}s`);
+
+  if (artifacts) {
+    logger.info(`Graph: ${artifacts.graph}`);
+    logger.info(`Diagnostics: ${artifacts.diagnostics}`);
+    logger.info(`Semantic Index: ${artifacts.semanticIndex}`);
+    logger.info(`Statistics: ${artifacts.statistics}`);
+  }
+
+  if (bundle) {
+    logger.info(`Output bundle: ${bundle.directory}`);
+    logger.info(`Output files: ${bundle.files.length}`);
+    logger.info(`Communities: ${bundle.communities.length}`);
+    if (!flagBoolean(cli, "no-html")) {
+      logger.info(`HTML: ${bundle.directory}/html/graph.html`);
+      logger.info(`HTML architecture: ${bundle.directory}/html/architecture.html`);
+    }
   }
 }
 
@@ -2254,7 +2243,7 @@ async function cloneRemoteRepository(
   return { tempRoot, checkoutRoot };
 }
 
-function outputDirectoryForRepository(repository: PreparedRepository, outputDir: string): string {
+function outputDirectoryForRepository(repository: RepositoryLocation, outputDir: string): string {
   if (repository.source.kind === "local" || isAbsolute(outputDir)) {
     return outputDir;
   }
@@ -2631,7 +2620,7 @@ function shouldWriteOutputBundle(cli: ParsedCli, outputDir: string): boolean {
 
 const TYPESCRIPT_SEMANTIC_MODEL_PRODUCT = "typescript-semantic-model";
 
-function compilerCacheDirectory(repository: PreparedRepository): string {
+function compilerCacheDirectory(repository: RepositoryLocation): string {
   return join(repository.outputRoot, ".ontoly", "cache", "compiler");
 }
 
@@ -2641,7 +2630,7 @@ interface SharedBundleFiles {
 }
 
 /** The compiler cache's copies of bundle files, which the bundle links to when the bytes match. */
-function findSharedBundleFiles(repository: PreparedRepository, isCompilerCacheEnabled: boolean): SharedBundleFiles {
+function findSharedBundleFiles(repository: RepositoryLocation, isCompilerCacheEnabled: boolean): SharedBundleFiles {
   if (!isCompilerCacheEnabled) {
     return {};
   }

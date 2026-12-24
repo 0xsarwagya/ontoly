@@ -182,9 +182,8 @@ invalidation details, and per-stage timing. Changing a source reports exact
 added, modified, and removed paths before the graph is rebuilt. Long-lived
 watch and runner processes also reuse TypeScript's incremental builder.
 
-A large repository can need more memory than Node.js allows by default. `build`
-then restarts itself with a larger heap, or stops with the command to run when
-the machine has too little memory. See
+`build` can use up to three quarters of the machine's memory, more than Node.js
+allows by default, so large repositories need no extra settings. See
 [A build runs out of memory](./troubleshooting.md#a-build-runs-out-of-memory).
 
 ## Remote Repositories
