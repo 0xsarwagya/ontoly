@@ -17,6 +17,7 @@ import {
   type SoftwareGraphDiagnostic,
   type SourceSpan,
 } from "@0xsarwagya/ontoly-core";
+import { packageNameFromSpecifier, WorkspacePackages } from "./workspace-packages";
 
 export const TYPESCRIPT_SEMANTIC_MODEL_VERSION = "1.0.0";
 export const TYPESCRIPT_ANALYZER_NAME = "typescript";
@@ -350,6 +351,9 @@ interface AnalyzerContext {
   readonly declarationIds: Map<ts.Node, string>;
   readonly localSymbols: Map<string, string>;
   readonly importedIdentifiers: Map<string, string>;
+  readonly workspacePackages: WorkspacePackages;
+  /** Names imported from a package in this repository, with that package's id. */
+  readonly workspaceBindings: Map<string, string>;
   readonly variableTypes: Map<string, string>;
   readonly methodsByQualifiedName: Map<string, string>;
   readonly projectMethodsByQualifiedName: Map<string, string>;
@@ -497,7 +501,12 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
     allowJs: allowJavaScript,
     checkJs: configuredOptions.checkJs ?? false,
   };
-  const program = createAnalysisProgram(root, files, compilerOptions, input);
+  const readFile = input.host?.readFile ?? ts.sys.readFile;
+  const workspacePackages = new WorkspacePackages(
+    files.map((file) => toRelativePath(root, file)),
+    (path) => readFile(join(root, path)),
+  );
+  const program = createAnalysisProgram(root, files, compilerOptions, input, workspacePackages);
   const checker = program.getTypeChecker();
   const sourceFiles = program
     .getSourceFiles()
@@ -561,6 +570,8 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
       declarationIds,
       localSymbols: new Map(),
       importedIdentifiers: new Map(),
+      workspacePackages,
+      workspaceBindings: new Map(),
       variableTypes: new Map(),
       methodsByQualifiedName: new Map(),
       projectMethodsByQualifiedName,
@@ -679,16 +690,21 @@ function createAnalysisProgram(
   files: readonly string[],
   compilerOptions: ts.CompilerOptions,
   input: AnalyzeTypeScriptProjectInput,
+  workspacePackages: WorkspacePackages,
 ): ts.Program {
   if (input.host || input.incremental === false) {
-    return input.host
-      ? ts.createProgram(files, compilerOptions, input.host)
-      : ts.createProgram(files, compilerOptions);
+    const host = input.host ?? ts.createCompilerHost(compilerOptions);
+    return ts.createProgram(files, compilerOptions, resolveWorkspaceImports(root, host, compilerOptions, workspacePackages));
   }
 
-  const key = stableHash(stableStringify({ root, files, compilerOptions }));
+  const key = stableHash(stableStringify({ root, files, compilerOptions, manifests: workspacePackages.manifests }));
   const oldProgram = incrementalPrograms.get(key);
-  const host = ts.createIncrementalCompilerHost(compilerOptions);
+  const host = resolveWorkspaceImports(
+    root,
+    ts.createIncrementalCompilerHost(compilerOptions),
+    compilerOptions,
+    workspacePackages,
+  );
   const builder = ts.createEmitAndSemanticDiagnosticsBuilderProgram(
     files,
     compilerOptions,
@@ -697,6 +713,39 @@ function createAnalysisProgram(
   );
   rememberIncrementalProgram(key, builder);
   return builder.getProgram();
+}
+
+/** Lets the checker follow imports of workspace packages to their source, which TypeScript only does once they are built. */
+function resolveWorkspaceImports(
+  root: string,
+  host: ts.CompilerHost,
+  compilerOptions: ts.CompilerOptions,
+  workspacePackages: WorkspacePackages,
+): ts.CompilerHost {
+  const cache = ts.createModuleResolutionCache(
+    host.getCurrentDirectory(),
+    (fileName) => host.getCanonicalFileName(fileName),
+    compilerOptions,
+  );
+
+  return {
+    ...host,
+    resolveModuleNameLiterals: (literals, containingFile, redirectedReference, options, containingSourceFile) =>
+      literals.map((literal) => {
+        const mode = ts.getModeForUsageLocation(containingSourceFile, literal, options);
+        const resolution = ts.resolveModuleName(
+          literal.text, containingFile, options, host, cache, redirectedReference, mode,
+        );
+        const { resolvedModule } = resolution;
+        const entry = resolvedModule && !resolvedModule.isExternalLibraryImport
+          ? undefined
+          : workspacePackages.findEntry(literal.text, resolvedModule?.resolvedFileName);
+
+        return entry === undefined
+          ? resolution
+          : { resolvedModule: { resolvedFileName: join(root, entry), extension: extname(entry) } };
+      }),
+  };
 }
 
 function rememberIncrementalProgram(
@@ -1650,6 +1699,10 @@ function resolveImportedBindings(
   for (const record of context.importRecords) {
     const targetContext = record.model.targetFile ? contextsByFile.get(record.model.targetFile) : undefined;
 
+    if (targetContext && record.model.targetKind === "Package") {
+      rememberWorkspaceBindings(context, record.model);
+    }
+
     if (record.model.defaultBinding) {
       context.importedIdentifiers.set(
         record.model.defaultBinding,
@@ -1671,6 +1724,16 @@ function resolveImportedBindings(
       return { ...binding, targetId };
     });
     replaceImport(context, record.model.id, { ...record.model, namedBindings: bindings });
+  }
+}
+
+function rememberWorkspaceBindings(context: AnalyzerContext, model: TypeScriptImport): void {
+  const names = [model.defaultBinding, model.namespaceBinding, ...model.namedBindings.map((binding) => binding.localName)];
+
+  for (const name of names) {
+    if (name !== undefined) {
+      context.workspaceBindings.set(name, model.targetId);
+    }
   }
 }
 
@@ -2331,6 +2394,12 @@ function resolveCallTarget(
     const methodName = expression.name.text;
     const receiverType = receiverName ? variableTypes.get(receiverName) : undefined;
 
+    const workspacePackageId = context.workspaceBindings.get(rootIdentifierName(expression.expression) ?? "");
+
+    if (workspacePackageId) {
+      return resolveWorkspaceMember(context, expression, workspacePackageId);
+    }
+
     if (receiverName) {
       const importedReceiver = context.importedIdentifiers.get(receiverName) ??
         context.importedIdentifiers.get(unqualifiedName(receiverName)) ??
@@ -2353,6 +2422,24 @@ function resolveCallTarget(
   return context.methodsByQualifiedName.get(callee) ??
     context.projectMethodsByQualifiedName.get(callee) ??
     resolveCallTargetBySymbol(context, expression);
+}
+
+// The package stands in for a member that is repository code without a node, or that the checker cannot find.
+function resolveWorkspaceMember(
+  context: AnalyzerContext,
+  expression: ts.PropertyAccessExpression,
+  packageId: string,
+): string | undefined {
+  const symbol = symbolForCallExpression(context, expression);
+  const declarations = symbol?.declarations ?? [];
+
+  if (!symbol || declarations.length === 0) {
+    return packageId;
+  }
+
+  const isInRepository = declarations.some((declaration) =>
+    context.projectFiles.has(toRelativePath(context.root, declaration.getSourceFile().fileName)));
+  return resolveSymbolTarget(context, symbol) ?? (isInRepository ? packageId : undefined);
 }
 
 function resolveCallTargetBySymbol(context: AnalyzerContext, expression: ts.Expression): string | undefined {
@@ -2668,11 +2755,13 @@ function resolveImport(
 
   if (!specifier.startsWith(".")) {
     const packageName = packageNameFromSpecifier(specifier);
-    return {
+    return withOptionalProperties({
       targetId: createNodeId({ type: "Package", name: packageName }),
-      targetKind: "Package",
+      targetKind: "Package" as const,
       targetName: packageName,
-    };
+    }, {
+      targetFile: context.workspacePackages.findEntry(specifier, resolvedModule?.resolvedFileName),
+    });
   }
 
   const base = normalizePath(relative(context.root, resolve(dirname(context.absoluteFile), specifier)));
@@ -3158,15 +3247,6 @@ function propertyNameToString(name: ts.PropertyName): string | undefined {
 
 function unqualifiedName(name: string): string {
   return name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : name;
-}
-
-function packageNameFromSpecifier(specifier: string): string {
-  if (specifier.startsWith("@")) {
-    const [scope, name] = specifier.split("/");
-    return scope && name ? `${scope}/${name}` : specifier;
-  }
-
-  return specifier.split("/")[0] ?? specifier;
 }
 
 function diagnosticSeverity(category: ts.DiagnosticCategory): DiagnosticSeverity {
