@@ -29,8 +29,11 @@ import type {
 } from "@0xsarwagya/ontoly-enhancer-history";
 import {
   createQueryEngine,
+  listLikelyCandidates,
+  MAX_NODE_CANDIDATES,
   createUnresolvedCallReport,
   type GraphStatistics,
+  type NodeCandidates,
   type QueryEngine,
   type UnresolvedCallReport,
 } from "@0xsarwagya/ontoly-query";
@@ -366,6 +369,21 @@ export function createCapabilityEngine(graph: SoftwareGraph, options: Capability
     registry,
     execute: registry.execute,
   };
+}
+
+const INDEX_FREE_CAPABILITIES: ReadonlySet<CapabilityName> = new Set([
+  "ArchitectureSummary", "RepositoryHealth", "RepositorySummary", "RequestTrace", "RiskAnalysis",
+]);
+
+/**
+ * Whether a capability reads `context.semanticIndex` for this input. On a large repository the index takes longer to
+ * load than the graph, so a caller that runs one capability can leave it out.
+ */
+export function needsSemanticIndex(name: CapabilityName, query: QueryEngine, input: CapabilityInput): boolean {
+  if (INDEX_FREE_CAPABILITIES.has(name)) {
+    return false;
+  }
+  return name !== "ImpactAnalysis" || query.resolve(readTarget(input), { fuzzy: false }).length === 0;
 }
 
 export function createCapabilityRegistry(
@@ -736,11 +754,13 @@ function requestTrace(context: CapabilityContext, input: CapabilityInput): Capab
   const routes = context.query.resolve(value, { types: ["Route"] });
   const route = routes.length === 1 ? routes[0] : undefined;
   if (!route) {
+    const candidates = listLikelyCandidates(context.query, value, routes);
     return notFoundResult(context, "RequestTrace", {
       query: value,
       matches: routes,
+      candidates,
       diagnostics: [routes.length > 1
-        ? ambiguousTargetDiagnostic(value, routes)
+        ? ambiguousTargetDiagnostic(value, candidates)
         : diagnostic("CAPABILITY_ROUTE_NOT_FOUND", "warning", `No route matched "${value}".`)],
     });
   }
@@ -1335,16 +1355,24 @@ function notFoundResult(
   resolved: {
     readonly query: string;
     readonly matches: readonly SoftwareGraphNode[];
+    readonly candidates?: NodeCandidates | undefined;
     readonly diagnostics: readonly CapabilityDiagnostic[];
   },
 ): CapabilityResult {
+  // Without `candidates`, the matches are already ranked.
+  const nodes = resolved.candidates?.nodes ?? resolved.matches.slice(0, MAX_NODE_CANDIDATES);
   return result(context, {
     summary: `${capabilityName} could not resolve "${resolved.query}" to graph evidence.`,
-    evidence: resolved.matches.length > 0 ? [nodeEvidence("Query produced ambiguous or insufficient matches.", resolved.matches, 0.4)] : [],
-    affectedNodes: groupNodes(resolved.matches),
+    evidence: nodes.length > 0 ? [nodeEvidence("Query produced ambiguous or insufficient matches.", nodes, 0.4)] : [],
+    affectedNodes: groupNodes(nodes),
+    statistics: { candidateCount: resolved.matches.length },
     diagnostics: resolved.diagnostics.length > 0 ? resolved.diagnostics : [diagnostic("CAPABILITY_NOT_FOUND", "warning", `No graph node matched "${resolved.query}".`)],
     recommendations: ["Run FeatureTouchpoints or query find first, then retry with a stable node id."],
   });
+}
+
+function readTarget(input: CapabilityInput): string {
+  return readText(input, "id") || readText(input, "query") || readText(input, "task");
 }
 
 function resolveTarget(
@@ -1354,9 +1382,10 @@ function resolveTarget(
   readonly query: string;
   readonly node?: SoftwareGraphNode | undefined;
   readonly matches: readonly SoftwareGraphNode[];
+  readonly candidates?: NodeCandidates | undefined;
   readonly diagnostics: readonly CapabilityDiagnostic[];
 } {
-  const value = readText(input, "id") || readText(input, "query") || readText(input, "task");
+  const value = readTarget(input);
   if (!value) {
     return {
       query: "",
@@ -1385,11 +1414,7 @@ function resolveTarget(
   }
 
   if (matches.length > 1) {
-    return {
-      query: value,
-      matches,
-      diagnostics: [ambiguousTargetDiagnostic(value, matches)],
-    };
+    return ambiguousTarget(context, value, matches);
   }
 
   return {
@@ -1406,9 +1431,10 @@ function resolveImpactTarget(
   readonly query: string;
   readonly node?: SoftwareGraphNode | undefined;
   readonly matches: readonly SoftwareGraphNode[];
+  readonly candidates?: NodeCandidates | undefined;
   readonly diagnostics: readonly CapabilityDiagnostic[];
 } {
-  const value = readText(input, "id") || readText(input, "query") || readText(input, "task");
+  const value = readTarget(input);
   if (!value) {
     return {
       query: "",
@@ -1430,11 +1456,24 @@ function resolveExactTarget(context: CapabilityContext, value: string): ReturnTy
 
   return nodes.length === 1
     ? { query: value, node: nodes[0], matches: nodes, diagnostics: [] }
-    : { query: value, matches: nodes, diagnostics: [ambiguousTargetDiagnostic(value, nodes)] };
+    : ambiguousTarget(context, value, nodes);
 }
 
-function ambiguousTargetDiagnostic(value: string, nodes: readonly SoftwareGraphNode[]): CapabilityDiagnostic {
-  return diagnostic("CAPABILITY_AMBIGUOUS_TARGET", "warning", `"${value}" matched ${nodes.length} graph nodes; retry with one of these stable node ids: ${nodes.map((node) => node.id).join(", ")}.`);
+function ambiguousTarget(
+  context: CapabilityContext,
+  value: string,
+  matches: readonly SoftwareGraphNode[],
+): ReturnType<typeof resolveTarget> {
+  const candidates = listLikelyCandidates(context.query, value, matches);
+  return { query: value, matches, candidates, diagnostics: [ambiguousTargetDiagnostic(value, candidates)] };
+}
+
+function ambiguousTargetDiagnostic(value: string, candidates: NodeCandidates): CapabilityDiagnostic {
+  const ids = candidates.nodes.map((node) => node.id).join(", ");
+  const retry = candidates.total > candidates.nodes.length
+    ? `retry with a qualified name such as Class.method, or one of the ${candidates.nodes.length} most likely stable node ids`
+    : "retry with one of these stable node ids";
+  return diagnostic("CAPABILITY_AMBIGUOUS_TARGET", "warning", `"${value}" matched ${candidates.total} graph nodes; ${retry}: ${ids}.`);
 }
 
 function resolveStableSemanticTarget(

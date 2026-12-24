@@ -10,7 +10,14 @@ import {
 } from "@0xsarwagya/ontoly-core";
 import { createHistoryArtifact } from "@0xsarwagya/ontoly-enhancer-history";
 import { createQueryEngine } from "@0xsarwagya/ontoly-query";
-import { CAPABILITY_NAMES, capabilityResultToJson, createCapabilityEngine } from "../src/index";
+import {
+  CAPABILITY_NAMES,
+  capabilityResultToJson,
+  createCapabilityEngine,
+  createCapabilityRegistry,
+  defaultCapabilities,
+  needsSemanticIndex,
+} from "../src/index";
 
 const EXPECTED_IMPLEMENTATION_PLAN_STAGES = [
   "search",
@@ -623,6 +630,34 @@ describe("semantic capability engine", () => {
       expect.objectContaining({ code: "CAPABILITY_AMBIGUOUS_TARGET", message: expect.stringContaining(PROCESS_IN_SCOPE_IDS.join(", ")) }),
     ]);
   });
+});
+
+describe("semantic index need", () => {
+  const query = createQueryEngine(resolutionGraph());
+
+  it("reads no index for impact on an exact id", () => {
+    expect(needsSemanticIndex("ImpactAnalysis", query, { id: PROCESS_IN_SCOPE_IDS[0] })).toBe(false);
+  });
+
+  it("reads the index for impact on a phrase", () => {
+    expect(needsSemanticIndex("ImpactAnalysis", query, { id: "backfill the last night" })).toBe(true);
+  });
+
+  it.each(["ArchitectureSummary", "RepositoryHealth", "RepositorySummary", "RequestTrace", "RiskAnalysis"] as const)(
+    "runs %s without touching the index",
+    (name) => {
+      const context = {
+        graph: query.graph,
+        query,
+        get semanticIndex(): never {
+          throw new Error("The semantic index was read.");
+        },
+      };
+      const registry = createCapabilityRegistry(context, defaultCapabilities());
+
+      expect(() => registry.execute(name, { query: "/sleepiz/status" })).not.toThrow();
+    },
+  );
 });
 
 function expectPlanStages(profile: readonly { readonly name: string }[]): void {

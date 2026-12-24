@@ -169,6 +169,9 @@ ontoly-output/
   html/architecture.html
 ```
 
+Read commands need this graph. Without one they fail with `ONTOLY2002` rather
+than building it; only `ontoly mcp` builds one in memory at start.
+
 `sources.json` records the sha256, size and mtime of every source file and the
 Git HEAD the graph was built from. Read commands compare it with the work tree
 and warn on stderr when files changed, were added or were removed since the
@@ -258,10 +261,11 @@ Example:
 ```text
 ONTOLY1003
 
-Ambiguous node "AuthService".
+Ambiguous node "AuthService": it matches 2 nodes.
 
 Suggestion:
-Use one of these stable ids: class:src/auth.service.ts:AuthService
+Use one of these stable ids: class:src/auth.service.ts:AuthService, class:src/legacy/auth.service.ts:AuthService
+To narrow it, use a qualified name such as Class.method, or run ontoly inspect <file> to list the ids in a file.
 ```
 
 `ontoly analyze` writes the JavaScript/TypeScript Semantic Model to

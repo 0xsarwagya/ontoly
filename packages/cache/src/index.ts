@@ -95,14 +95,12 @@ export async function persistGraph(
 
 export async function loadGraph(options: PersistGraphOptions): Promise<SoftwareGraph> {
   const paths = getGraphArtifactPaths(options);
-  const contents = await readFirstExisting([paths.graph, paths.legacyGraph]);
-  return JSON.parse(contents) as SoftwareGraph;
+  return parseJson(await readFirstExisting([paths.graph, paths.legacyGraph])) as SoftwareGraph;
 }
 
 export async function loadSemanticIndex(options: PersistGraphOptions): Promise<SemanticIndex> {
   const paths = getGraphArtifactPaths(options);
-  const contents = await readFile(paths.semanticIndex, "utf8");
-  return decodeSemanticIndex(JSON.parse(contents));
+  return decodeSemanticIndex(parseJson(await readFile(paths.semanticIndex)));
 }
 
 /**
@@ -395,12 +393,18 @@ async function writeJsonAtomic(path: string, value: unknown, digest?: Hash): Pro
   }
 }
 
-async function readFirstExisting(paths: readonly string[]): Promise<string> {
+// Decoded in one step: readFile(path, "utf8") joins a decoded string per chunk, and JSON.parse takes about twice as
+// long on the result when the file is hundreds of megabytes.
+function parseJson(contents: Buffer): unknown {
+  return JSON.parse(contents.toString("utf8"));
+}
+
+async function readFirstExisting(paths: readonly string[]): Promise<Buffer> {
   let lastError: unknown;
 
   for (const path of paths) {
     try {
-      return await readFile(path, "utf8");
+      return await readFile(path);
     } catch (error) {
       lastError = error;
     }
