@@ -340,6 +340,45 @@ export function stableHash(input: string): string {
   return new StableHasher().update(input).digest();
 }
 
+/** Members of objects and arrays this shallow are hashed one at a time; deeper values are small. */
+const HASH_STREAM_DEPTH = 2;
+
+/** The same hash as `stableHash(stableStringify(value))`, without holding the whole document as one string. */
+export function stableHashValue(value: unknown): string {
+  const hasher = new StableHasher();
+  updateStableHash(hasher, value, 0);
+  return hasher.digest();
+}
+
+function updateStableHash(hasher: StableHasher, value: unknown, depth: number): void {
+  if (value === null || typeof value !== "object" || depth === HASH_STREAM_DEPTH) {
+    hasher.update(stableStringify(value) ?? "");
+    return;
+  }
+
+  if (Array.isArray(value)) {
+    hasher.update("[");
+    for (let index = 0; index < value.length; index += 1) {
+      hasher.update(index > 0 ? "," : "");
+      updateStableHash(hasher, value[index], depth + 1);
+    }
+    hasher.update("]");
+    return;
+  }
+
+  const record = value as Record<string, unknown>;
+  let separator = "";
+  hasher.update("{");
+  for (const key of sortedKeys(record)) {
+    if (record[key] !== undefined) {
+      hasher.update(`${separator}${JSON.stringify(key)}:`);
+      updateStableHash(hasher, record[key], depth + 1);
+      separator = ",";
+    }
+  }
+  hasher.update("}");
+}
+
 function toHexWord(word: number): string {
   return (word >>> 0).toString(16).padStart(8, "0");
 }
@@ -489,15 +528,13 @@ export function createSoftwareGraph(input: CreateSoftwareGraphInput): SoftwareGr
   const edges = [...input.edges].map(normalizeEdge).sort(compareEdges);
   const diagnostics = [...(input.diagnostics ?? [])].sort(compareDiagnostics);
   const indexes = buildIndexes(nodes, edges);
-  const deterministicHash = stableHash(
-    stableStringify({
-      repository: repositoryIdentity(input.repository),
-      nodes,
-      edges,
-      diagnostics,
-      version: SOFTWARE_GRAPH_VERSION,
-    }),
-  );
+  const deterministicHash = stableHashValue({
+    repository: repositoryIdentity(input.repository),
+    nodes,
+    edges,
+    diagnostics,
+    version: SOFTWARE_GRAPH_VERSION,
+  });
 
   const metadata: SoftwareGraphMetadata = {
     generatedAt: "1970-01-01T00:00:00.000Z",
