@@ -29,9 +29,9 @@ and marked as tests; they participate in the graph but do not gate coverage.
 Go's package system maps naturally to graph modules:
 
 - module nodes correspond to Go packages
-- imports become `IMPORTS` edges with the resolved target when found in
-  `go.mod` or the module's vendored tree
-- unresolved imports are reported, never guessed
+- imports become `IMPORTS` edges to a package node named by the import path
+- import paths under a `go.mod` module path resolve to the repository's own
+  packages, also with several `go.mod` files in one repository
 
 ## Structs, interfaces, functions, methods
 
@@ -44,7 +44,33 @@ The Go frontend emits:
 - method nodes bound to their receiver
 - constant, variable, and type-alias nodes
 - `exported` flags derived from Go's capitalization convention
-- call edges (`CALLS`) for statically resolvable calls
+- call edges (`CALLS`) for statically resolvable calls, within a package and
+  across packages
+
+## Calls
+
+A call gets an edge when the source says which function or method it reaches:
+
+- `pkg.Func()` resolves through the file's imports, with aliases and dot
+  imports, to the package that declares it.
+- `value.Method()` resolves through the static type of `value`: parameters,
+  receivers, variables, struct fields, call results, range elements, type
+  assertions, type switches and embedded types, in any package of the
+  repository.
+- Calls in a package-level initializer belong to the file.
+
+These calls get no edge:
+
+- **Interface methods.** The implementation is not certain.
+- **Values of unknown type**, such as the result of a third-party function or a
+  value whose type is a type parameter.
+- **Functions declared more than once** under different build tags.
+- **Functions held in a variable, parameter or field.**
+- **Third-party and standard library calls.**
+
+Calls that surely reach repository code without an edge, such as interface
+methods declared in the repository, are listed as unresolved in the file's
+`metadata.callSites`, which `ontoly coverage` adds up.
 
 ## Configuration
 
@@ -70,6 +96,18 @@ analyzer emits.
 - **Chi** — routes, mounts, middleware, handler bindings.
 - **gRPC** — service definitions, method signatures, streams, interceptors.
 - **GORM** — model structs, tags, associations, migrations, hooks.
+
+Route paths include the prefixes of their groups. Ontoly follows a router
+through nested groups, Chi `Route` and `Mount`, Fiber `Mount`, variables, struct
+fields, and functions that take or return one. A function called with two groups
+registers its routes under both.
+
+When part of a prefix is only known at run time, such as
+`router.Group(config.RootPath)`, the route keeps the path after that part, and
+`metadata.unresolvedPrefix` names what is missing: `{config.RootPath}`. A group
+variable that is assigned twice, or a parameter without a caller in the
+repository, is treated the same way. Test files do not add prefixes to
+production routes.
 
 Each analyzer registers deterministic facts through
 [Framework Analyzer API](framework-analyzer-api.md).

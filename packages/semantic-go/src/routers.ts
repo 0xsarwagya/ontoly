@@ -60,6 +60,8 @@ export class GoRouterTracer {
   readonly #returnedValues = new Map<string, (readonly GoValueId[])[]>();
   /** Mount calls by the constructor call that made the mounted router. */
   readonly #mountsByConstructor = new Map<number, number[]>();
+  /** Parameters and mounted routers being followed, so a recursive one is not followed again. */
+  readonly #followed = new Set<string | number>();
 
   constructor(project: GoProject, resolver: GoResolver) {
     this.#project = project;
@@ -77,8 +79,11 @@ export class GoRouterTracer {
     const router = this.#findReceiver(callIndex);
     const path = this.#project.flow.calls[callIndex]?.arguments[0];
     if (router === undefined || path === undefined) return [];
-    return this.#readRouter(router, new Map(), 0).flatMap(({ entered, found: prefix }) =>
-      this.#readText(path, entered, 0).map((outcome) => ({ prefix, path: outcome.found })));
+    return this.#readRouter(router, new Map(), 0).flatMap(({ entered, found: prefix }) => {
+      // Anything may have a method named `Get`; only a known router is worth following its path to every caller.
+      if (!prefix.framework && this.#project.flow.values[path]?.kind !== "text") return [];
+      return this.#readText(path, entered, 0).map((outcome) => ({ prefix, path: outcome.found }));
+    });
   }
 
   #indexCalls(): void {
@@ -136,6 +141,7 @@ export class GoRouterTracer {
     const value = this.#project.flow.values[valueId];
     if (value?.kind === "call") return this.#readRouterCall(value.callIndex, 0, entered, hops) ?? [{ entered, found: unresolved }];
     if (value?.kind === "parameter") {
+      if (!unresolved.framework) return [{ entered, found: unresolved }];
       const outcomes = [
         ...this.#readCallbackRouter(value, entered, hops),
         ...this.#readArguments(value, entered, (argument, caller) => this.#readRouter(argument, caller, hops + 1)),
@@ -213,13 +219,23 @@ export class GoRouterTracer {
   ): readonly Outcome<GoRouterPrefix>[] {
     const mounts = this.#mountsByConstructor.get(callIndex) ?? [];
     if (mounts.length === 0) return [{ entered, found: { text: "", framework } }];
-    return mounts.flatMap((mountCall) => {
+    return this.#followOnce(callIndex, () => mounts.flatMap((mountCall) => {
       const parent = this.#findReceiver(mountCall) ?? UNKNOWN_VALUE;
       const path = this.#project.flow.calls[mountCall]?.arguments[0] ?? UNKNOWN_VALUE;
       return this.#readRouter(parent, new Map(), hops + 1)
         .flatMap((outcome) => this.#appendPath(outcome, path, hops))
         .map(({ found }) => ({ entered, found }));
-    });
+    }));
+  }
+
+  #followOnce<T>(key: string | number, read: () => readonly T[]): readonly T[] {
+    if (this.#followed.has(key)) return [];
+    this.#followed.add(key);
+    try {
+      return read();
+    } finally {
+      this.#followed.delete(key);
+    }
   }
 
   // `router.Route("/users", func(r chi.Router) { … })` hands the group to its callback.
@@ -243,11 +259,14 @@ export class GoRouterTracer {
       ? this.#listUses((this.#callsByFunction.get(parameter.owner) ?? []).map((callIndex) => ({ callIndex })), parameter.owner)
         .map(({ callIndex }) => callIndex)
       : [enteringCall];
-    return callIndexes.flatMap((callIndex) => {
+    const readCallers = () => callIndexes.flatMap((callIndex) => {
       const argument = this.#project.flow.calls[callIndex]?.arguments[parameter.index] ?? UNKNOWN_VALUE;
       return read(argument, restoreEntry(entered, parameter.owner, undefined))
         .map((outcome) => ({ ...outcome, entered: restoreEntry(outcome.entered, parameter.owner, callIndex) }));
     });
+    return enteringCall === undefined
+      ? this.#followOnce(`${parameter.owner}:${parameter.index}`, readCallers)
+      : readCallers();
   }
 
   // Tests mount production routes under prefixes of their own.

@@ -2,6 +2,16 @@
 
 All notable Ontoly changes are tracked here.
 
+## Unreleased
+
+### Fixed
+
+- **Go calls into other packages have `CALLS` edges.** No Go call edge crossed a directory, so `ontoly query callers` missed every caller in another package. `pkg.Func` now resolves through the file's imports and the repository's `go.mod` files, and `value.Method` through the static type of the value, in any package. On Woodpecker 1,766 of 6,363 Go call edges now cross a directory, and on Argo CD 18,004 of 37,153. Calls through an interface, on a value of unknown type or to a third-party package still get no edge.
+  - A method call is no longer linked to the only method of that name in the package without knowing the receiver's type, which linked `t.Run` in tests to `ArgoCDServer.Run`. Interface method calls now count as unresolved in `metadata.callSites`, and type conversions such as `pkg.Type(x)` no longer count as calls.
+  - Calls in package-level initializers are now recorded and belong to the file.
+- **Go routes include the prefix of their group.** Gin, Echo, Fiber and Chi routes had only the path of the last call, so `POST /api/hook` was in the graph as `POST /hook`, and routes with an empty path were missing. Prefixes now follow nested groups, mounts, fields, and groups passed to or returned from functions. When part of a prefix is only known at run time, `metadata.unresolvedPrefix` on the route names it. Route ids change with the path.
+- The Go semantic model is now `1.2.0` and the Go frontend cache `1.4.0`, so the first build after upgrading analyzes Go files again.
+
 ## 1.4.1
 
 ### Fixed

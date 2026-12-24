@@ -62,6 +62,16 @@ describe("Go route groups", () => {
     expect(routes).toEqual(["GET:/v1/users", "GET:/v2/people"]);
   });
 
+  it("joins the prefixes of a helper applied twice", () => {
+    const routes = routesOf(
+      GIN,
+      `nest(nest(gin.New().Group(""), "/api"), "/v1").GET("/users", list)`,
+      `func nest(group *gin.RouterGroup, path string) *gin.RouterGroup { return group.Group(path) }`,
+    );
+
+    expect(routes).toEqual(["GET:/api/v1/users"]);
+  });
+
   it("follows a group kept in a struct field", () => {
     const routes = routesOf(
       GIN,
@@ -70,6 +80,16 @@ describe("Go route groups", () => {
     );
 
     expect(routes).toEqual(["GET:/api/users"]);
+  });
+
+  it("stops at a function that passes its group to itself", () => {
+    const routes = routesOf(
+      GIN,
+      `nest(gin.New().Group("/api"), 3)`,
+      `func nest(group *gin.RouterGroup, depth int) {\ngroup.GET("/users", list)\nnest(group.Group("/a"), depth-1)\nnest(group.Group("/b"), depth-1)\n}`,
+    );
+
+    expect(routes).toContain("GET:/api/users");
   });
 
   it("ignores the prefix a test gives production routes", () => {
