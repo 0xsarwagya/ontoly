@@ -230,7 +230,11 @@ describe("typescript call sites", () => {
       candidates: 1,
       resolved: 0,
       unresolved: [{ line: 5, callee: "isActionStep" }],
-      possible: [{ line: 6, callee: "context.isActionStep" }],
+      possible: [
+        { line: 6, callee: "context.isActionStep" },
+        { line: 9, callee: "aliased.isActionStep" },
+        { line: 14, callee: "this.vendor.isActionStep" },
+      ],
     });
   });
 });
@@ -567,19 +571,25 @@ async function createWorkspaceFixture(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "ontoly-typescript-workspace-"));
   await mkdir(join(root, "apps", "api", "src"), { recursive: true });
   await mkdir(join(root, "libs", "steps", "src"), { recursive: true });
-  await writeFile(join(root, "libs", "steps", "package.json"), JSON.stringify({ name: "@shop/steps" }));
+  await writeFile(join(root, "libs", "steps", "package.json"), JSON.stringify({ name: "@shop/steps", dependencies: { vendor: "1.0.0" } }));
   await writeFile(join(root, "libs", "steps", "src", "digest.ts"), "export function isActionStep(step: string): boolean { return step === \"action\"; }\n");
   await writeFile(
     join(root, "apps", "api", "src", "cancel.ts"),
     [
       "import { isActionStep } from \"@shop/steps\";",
-      "import * as vendor from \"vendor\";",
+      "import * as vendor from \"vendor\"; import * as aliased from \"$lib/steps\";",
       "",
       "export function cancel(context: any): void {",
       "  isActionStep(\"action\");",
       "  context.isActionStep(\"action\");",
       "  vendor.isActionStep(\"action\");",
       "  context.undeclared();",
+      "  aliased.isActionStep(\"action\");",
+      "}",
+      "",
+      "export class Canceller {",
+      "  constructor(private readonly vendor: any) {}",
+      "  run(): void { this.vendor.isActionStep(\"action\"); }",
       "}",
     ].join("\n"),
   );

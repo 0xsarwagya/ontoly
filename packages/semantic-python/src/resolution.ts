@@ -36,7 +36,7 @@ export class PythonNameResolver {
   private readonly bindings: ReadonlyMap<string, Location>;
   private readonly callableNames: ReadonlySet<string>;
   private readonly externalNames: ReadonlySet<string>;
-  private readonly repositoryNames: ReadonlySet<string>;
+  private readonly importedNames: ReadonlySet<string>;
 
   constructor(project: PythonProject) {
     this.fileIds = new Map(project.files.map((file) => [file.file, file.id]));
@@ -50,10 +50,13 @@ export class PythonNameResolver {
       this.importBindings(imp).map(([name, location]) => [locationKey(imp.file, name), location] as const));
     this.bindings = unambiguousBindings(bindings);
     this.callableNames = new Set([...project.functions, ...project.methods].map((callable) => unqualifiedName(callable.name)));
-    this.repositoryNames = new Set(bindings.map(([key]) => key));
+    this.importedNames = new Set(project.imports.flatMap(boundNameKeys));
+    const repositoryNames = new Set(bindings.map(([key]) => key));
+    const modulePaths = listModulePathSuffixes(this.fileIds.keys());
     this.externalNames = new Set(project.imports
-      .filter((imp) => !imp.relative && this.importBindings(imp).length === 0)
-      .flatMap((imp) => externalNameKeys(imp, this.repositoryNames)));
+      .filter((imp) => this.importBindings(imp).length === 0 && !mayImportRepository(imp, modulePaths))
+      .flatMap(boundNameKeys)
+      .filter((key) => !repositoryNames.has(key)));
   }
 
   // Script ids of the in-repository modules an import loads; empty for third-party modules.
@@ -80,14 +83,19 @@ export class PythonNameResolver {
     return this.mayCallRepository(call) ? "possible" : undefined;
   }
 
-  // A declared name called on a value of unknown type, or bound by a wildcard or conflicting import.
+  // A declared name called on a value of unknown type, or bound by an import that does not resolve to one module.
   private mayCallRepository(call: PythonCall): boolean {
     if (!call.calleeName || !this.callableNames.has(unqualifiedName(call.calleeName))) return false;
     const root = /^\(*([A-Za-z_]\w*)(?!\w*["'])/.exec(call.calleeName)?.[1];
     if (!root || this.externalNames.has(locationKey(call.file, root))) return false;
     return call.methodName !== undefined
-      || this.repositoryNames.has(locationKey(call.file, root))
-      || this.repositoryNames.has(locationKey(call.file, WILDCARD_IMPORT));
+      || this.importedNames.has(locationKey(call.file, root))
+      || this.importsRepositoryWildcard(call.file);
+  }
+
+  private importsRepositoryWildcard(file: string): boolean {
+    const key = locationKey(file, WILDCARD_IMPORT);
+    return this.importedNames.has(key) && !this.externalNames.has(key);
   }
 
   // True when the callee is reached through `self`/`cls` or named from the repository, so a missing edge is a gap.
@@ -261,11 +269,25 @@ function unqualifiedName(name: string): string {
   return name.slice(name.lastIndexOf(".") + 1);
 }
 
-// `import a.b` binds `a`. A name the file also imports from the repository stays out.
-function externalNameKeys(imp: PythonImport, repositoryNames: ReadonlySet<string>): readonly string[] {
-  return imp.names
-    .map((name) => locationKey(imp.file, name.alias ?? name.name.split(".")[0]!))
-    .filter((key) => !repositoryNames.has(key));
+// `import a.b` binds `a`.
+function boundNameKeys(imp: PythonImport): readonly string[] {
+  return imp.names.map((name) => locationKey(imp.file, name.alias ?? name.name.split(".")[0]!));
+}
+
+// `src/shop/billing.py` can be imported as `billing`, `shop.billing` or `src.shop.billing`, depending on sys.path.
+function listModulePathSuffixes(files: Iterable<string>): ReadonlySet<string> {
+  const suffixes = new Set<string>();
+  for (const file of files) {
+    const segments = file.replace(/(\/__init__)?\.pyi?$/, "").split("/");
+    for (let end = segments.length; end > 0; end -= 1) {
+      for (let start = 0; start < end; start += 1) suffixes.add(segments.slice(start, end).join("."));
+    }
+  }
+  return suffixes;
+}
+
+function mayImportRepository(imp: PythonImport, modulePaths: ReadonlySet<string>): boolean {
+  return imp.relative || modulePaths.has(imp.module);
 }
 
 function locationKey(file: string, name: string): string {

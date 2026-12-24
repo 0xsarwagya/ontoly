@@ -259,7 +259,7 @@ describe("Go call sites", () => {
     });
   });
 
-  it("lists a repository method called on a value from another package as possible", () => {
+  it("lists declared names called on unknown receivers, renamed packages and generics as possible", () => {
     const sources: Record<string, string> = {
       "go.mod": "module example.com/shop\n\ngo 1.22\n",
       "cmd/main.go": [
@@ -268,6 +268,8 @@ describe("Go call sites", () => {
         "import (",
         "\t\"os/exec\"",
         "\t\"example.com/shop/store\"",
+        "\t\"example.com/shop/go-util\"",
+        "\t\"example.org/forge/v2\"",
         ")",
         "",
         "func main() {",
@@ -275,18 +277,26 @@ describe("Go call sites", () => {
         "\tshelf.Restock()",
         "\tshelf.Undeclared()",
         "\texec.Command(\"ls\").Restock()",
+        "\tutil.Tidy()",
+        "\tstore.Load[int](1)",
+        "\tforge.Tidy()",
         "}",
       ].join("\n"),
-      "store/store.go": "package store\n\ntype Shelf struct{}\n\nfunc (s Shelf) Restock() {}\n",
+      "store/store.go": "package store\n\ntype Shelf struct{}\n\nfunc (s Shelf) Restock() {}\n\nfunc Load[T any](value T) {}\n",
+      "go-util/util.go": "package util\n\nfunc Tidy() {}\n",
     };
-    const project = analyzeGoProject({ root: "/test", files: ["cmd/main.go", "store/store.go"], sourceProvider: (file) => sources[file] });
+    const project = analyzeGoProject({ root: "/test", files: Object.keys(sources).filter((file) => file.endsWith(".go")), sourceProvider: (file) => sources[file] });
     const mainScript = generateGoCompilerArtifacts({ project }).symbols.find((symbol) => symbol.file === "cmd/main.go" && symbol.kind === "Script");
 
     expect(mainScript?.metadata?.callSites).toEqual({
       candidates: 0,
       resolved: 0,
       unresolved: [],
-      possible: [{ line: 10, callee: "shelf.Restock" }],
+      possible: [
+        { line: 12, callee: "shelf.Restock" },
+        { line: 15, callee: "util.Tidy" },
+        { line: 16, callee: "store.Load" },
+      ],
     });
   });
 });

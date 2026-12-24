@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import ts from "typescript";
 import {
@@ -341,7 +342,7 @@ interface AnalyzerContext {
   readonly calls: TypeScriptCall[];
   readonly callSites: Map<ts.CallExpression, CallSite>;
   readonly callableNames: Set<string>;
-  readonly workspacePackages: ReadonlySet<string>;
+  readonly manifests: PackageManifests;
   readonly decorators: TypeScriptDecorator[];
   readonly types: TypeScriptTypeReference[];
   readonly heritage: TypeScriptHeritage[];
@@ -515,7 +516,7 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
   const declarationIds = new Map<ts.Node, string>();
   const contexts: AnalyzerContext[] = [];
   const callableNames = new Set<string>();
-  const workspacePackages = findWorkspacePackages(root, relativeFiles, input.host ?? ts.sys);
+  const manifests = readPackageManifests(root, relativeFiles, input.host ?? ts.sys);
   const filesModel: TypeScriptSourceFile[] = [];
   const resolveTsConfig = input.host ? undefined : createTsConfigResolver(root, program.getCompilerOptions());
 
@@ -556,7 +557,7 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
       calls: [],
       callSites: new Map(),
       callableNames,
-      workspacePackages,
+      manifests,
       decorators: [],
       types: [],
       heritage: [],
@@ -683,12 +684,17 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
   };
 }
 
-// The names in the package.json files above the analyzed files.
-function findWorkspacePackages(
+interface PackageManifests {
+  readonly packageNames: ReadonlySet<string>;
+  readonly dependencyNames: ReadonlySet<string>;
+}
+
+// Reads the package.json files above the analyzed files.
+function readPackageManifests(
   root: string,
   relativeFiles: ReadonlySet<string>,
   host: Pick<ts.CompilerHost, "readFile">,
-): ReadonlySet<string> {
+): PackageManifests {
   const directories = new Set<string>();
 
   for (const file of relativeFiles) {
@@ -700,11 +706,16 @@ function findWorkspacePackages(
     }
   }
 
-  const names = [...directories].map((directory) => {
+  const manifests = [...directories].map((directory): JsonObject => {
     const manifestPath = join(root, directory, "package.json");
-    return ts.readConfigFile(manifestPath, (path) => host.readFile(path)).config?.name as unknown;
+    return ts.readConfigFile(manifestPath, (path) => host.readFile(path)).config ?? {};
   });
-  return new Set(names.filter((name) => typeof name === "string"));
+  const dependencyFields = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+  return {
+    packageNames: new Set(manifests.map((manifest) => manifest.name).filter((name) => typeof name === "string")),
+    dependencyNames: new Set(manifests.flatMap((manifest) =>
+      dependencyFields.flatMap((field) => Object.keys(manifest[field] ?? {})))),
+  };
 }
 
 /** Releases resident TypeScript builders, primarily for tests and constrained runners. */
@@ -2133,23 +2144,28 @@ function classifyCall(
     return undefined;
   }
 
-  if (targetId) {
+  // `this.config` can share its name with an import, which the target then points at.
+  const isImportedName = ts.isIdentifier(findCalleeRoot(callee));
+
+  if (targetId && isImportedName) {
     return classifyPackageCall(context, targetId.slice("pkg:".length));
   }
 
   return mayReachRepositoryCallable(context, callee) ? "possible" : undefined;
 }
 
-// A workspace package is repository code. `@/x`, `~/x` and `#x` are path aliases that did not resolve.
+// A workspace package is repository code. A name no manifest declares can be a path alias that did not resolve.
 function classifyPackageCall(context: AnalyzerContext, packageName: string): CallResolution | undefined {
-  if (context.workspacePackages.has(packageName)) {
+  if (context.manifests.packageNames.has(packageName)) {
     return "unresolved";
   }
 
-  return /^(@\/|~|#)/.test(packageName) ? "possible" : undefined;
+  const isExternal = context.manifests.dependencyNames.has(packageName) || isBuiltin(packageName);
+  return isExternal ? undefined : "possible";
 }
 
-// The checker found no declaration, or one that holds whatever was assigned or destructured into it.
+// The checker found no declaration, one that holds whatever was destructured into it, or, for a member, one outside
+// node_modules: repository source, or the built types of a workspace package.
 function mayReachRepositoryCallable(context: AnalyzerContext, callee: ts.Expression): boolean {
   const declarations = symbolForCallExpression(context, callee)?.declarations ?? [];
 
@@ -2159,7 +2175,7 @@ function mayReachRepositoryCallable(context: AnalyzerContext, callee: ts.Express
 
   return declarations.some((declaration) => ts.isIdentifier(callee)
     ? ts.isBindingElement(declaration)
-    : context.projectFiles.has(toRelativePath(context.root, declaration.getSourceFile().fileName)));
+    : !normalizePath(declaration.getSourceFile().fileName).includes("/node_modules/"));
 }
 
 function callsRepositoryCode(context: AnalyzerContext, callee: ts.Expression, targetId: string | undefined): boolean {

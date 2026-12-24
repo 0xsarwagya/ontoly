@@ -32,7 +32,8 @@ produces `score: 0` and `level: "none"`.
 `ImpactAnalysis` and `CallHierarchy` also scale the score by how many of the
 target's callers the graph is estimated to hold: `(callers + 1) / (callers + 1 +
 unresolved calls with the target's name)`, never below `0.1`. A target with 3
-known callers and 2 matching unresolved calls keeps two thirds of its score.
+known callers and 2 matching unresolved calls keeps two thirds of its score, and
+one without known callers keeps at most nine tenths.
 
 ## Relationship Evidence
 

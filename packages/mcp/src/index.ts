@@ -1041,11 +1041,11 @@ function deriveConfidence(result: JsonValue): JsonObject {
     };
   }
 
-  if (hasUnresolvedCalls(result)) {
+  if (mayMissCallers(result)) {
     return {
       level: "medium",
       score: 0.5,
-      reason: "Unresolved calls share a name with the result, so callers may be missing; search the source.",
+      reason: "Callers may be missing: a call is unresolved, or none was found. Search the source.",
     };
   }
 
@@ -1065,7 +1065,7 @@ function deriveConfidence(result: JsonValue): JsonObject {
 }
 
 // The report sits on the result, or in `statistics` of a semantic capability; unused-code lists carry counts per node.
-function hasUnresolvedCalls(result: JsonValue): boolean {
+function mayMissCallers(result: JsonValue): boolean {
   if (Array.isArray(result)) {
     return result.some((item) => isJsonObject(item) && item.unresolvedCallCount !== undefined);
   }
@@ -1077,7 +1077,7 @@ function hasUnresolvedCalls(result: JsonValue): boolean {
   const statistics = isJsonObject(result.statistics) ? result.statistics : {};
   const report = result.unresolvedCalls ?? statistics.unresolvedCalls;
   const possiblyCalled = statistics.possiblyCalled;
-  return (isJsonObject(report) && Number(report.total) > 0) || (Array.isArray(possiblyCalled) && possiblyCalled.length > 0);
+  return (isJsonObject(report) && report.warning !== undefined) || (Array.isArray(possiblyCalled) && possiblyCalled.length > 0);
 }
 
 function isJsonObject(value: JsonValue | undefined): value is JsonObject {

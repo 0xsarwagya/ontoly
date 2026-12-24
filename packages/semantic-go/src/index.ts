@@ -9,6 +9,7 @@ import {
   createEdgeId,
   createNodeId,
   createSyntaxEvidence,
+  findCalledName,
   type CallResolution,
   type CallSite,
   type EdgeEvidence,
@@ -450,7 +451,7 @@ function addGoRelationships(
       callSites.push({
         file: call.file,
         line: call.span.startLine,
-        callee: call.calleeName ?? call.expression,
+        callee: call.calleeName ?? genericCalleeName(call) ?? call.expression,
         resolution,
       });
     }
@@ -508,7 +509,8 @@ interface GoDeclarationIndex {
   readonly importedPackagePaths: ReadonlyMap<string, string>;
   readonly declaredFunctionKeys: ReadonlySet<string>;
   readonly declaredMethodKeys: ReadonlySet<string>;
-  readonly declaredMethodNames: ReadonlySet<string>;
+  readonly declaredNames: ReadonlySet<string>;
+  readonly dotImportFiles: ReadonlySet<string>;
   readonly modulePaths: readonly string[];
 }
 
@@ -530,7 +532,8 @@ function indexGoDeclarations(project: GoProject): GoDeclarationIndex {
     importedPackagePaths: new Map(project.imports.map((imp) => [`${imp.file}\0${importedPackageName(imp)}`, imp.path])),
     declaredFunctionKeys: new Set(project.functions.map((func) => packageKey(func.file, func.name))),
     declaredMethodKeys: new Set(project.methods.map((method) => packageKey(method.file, methodName(method)))),
-    declaredMethodNames: new Set(project.methods.map(methodName)),
+    declaredNames: new Set([...project.functions.map((func) => func.name), ...project.methods.map(methodName)]),
+    dotImportFiles: new Set(project.imports.filter((imp) => imp.alias === ".").map((imp) => imp.file)),
     modulePaths: project.modulePaths,
   };
 }
@@ -552,7 +555,8 @@ function methodName(method: GoMethod): string {
 }
 
 function importedPackageName(imp: GoImport): string {
-  const lastSegment = imp.path.slice(imp.path.lastIndexOf("/") + 1);
+  const unversionedPath = imp.path.replace(/\/v\d+$/, "");
+  const lastSegment = unversionedPath.slice(unversionedPath.lastIndexOf("/") + 1);
   return imp.alias ?? lastSegment.replace(/\.v\d+$/, "");
 }
 
@@ -579,15 +583,25 @@ function resolveCallTarget(call: GoCall, declarations: GoDeclarationIndex): stri
 function classifyCall(call: GoCall, declarations: GoDeclarationIndex): CallResolution | undefined {
   if (resolveCallTarget(call, declarations)) return "resolved";
   if (isRepositoryCall(call, declarations)) return "unresolved";
-  return mayCallRepositoryMethod(call, declarations) ? "possible" : undefined;
+  return mayCallRepository(call, declarations) ? "possible" : undefined;
 }
 
-// A method the repository declares, called on a value of unknown type that does not start at an outside package.
-function mayCallRepositoryMethod(call: GoCall, declarations: GoDeclarationIndex): boolean {
-  if (!call.receiverName || !call.methodName || !declarations.declaredMethodNames.has(call.methodName)) return false;
-  const receiverRoot = /^[(*&]*(\w+)/.exec(call.receiverName)?.[1];
-  const importPath = declarations.importedPackagePaths.get(`${call.file}\0${receiverRoot}`);
+// A declared name called on something that does not start at an outside package: a value of unknown type, a package
+// whose name differs from its import path, a dot import, or a function with explicit type arguments.
+function mayCallRepository(call: GoCall, declarations: GoDeclarationIndex): boolean {
+  const genericName = genericCalleeName(call);
+  const callee = call.calleeName ?? genericName;
+  const calledName = callee && findCalledName(callee);
+  if (!callee || !calledName || !declarations.declaredNames.has(calledName)) return false;
+  if (callee === calledName) return genericName !== undefined || declarations.dotImportFiles.has(call.file);
+  const root = /^[(*&]*(\w+)/.exec(callee)?.[1];
+  const importPath = declarations.importedPackagePaths.get(`${call.file}\0${root}`);
   return importPath === undefined || isRepositoryImport(importPath, declarations);
+}
+
+// `store.Load` in `store.Load[int](1)`, for which the parser gives no callee name.
+function genericCalleeName(call: GoCall): string | undefined {
+  return call.calleeName === undefined ? /^([\w.]+)\[/.exec(call.expression)?.[1] : undefined;
 }
 
 function isRepositoryImport(importPath: string, declarations: GoDeclarationIndex): boolean {

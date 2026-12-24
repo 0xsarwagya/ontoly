@@ -310,6 +310,7 @@ const SERIALIZED_EDGE_EVIDENCE_LIMIT = 3;
 const SERIALIZED_EDGE_DESCRIPTION_LIMIT = 240;
 const MAX_DIAGNOSTIC_CALL_SITES = 10;
 const MIN_CALLER_COMPLETENESS = 0.1;
+const MAX_COMPLETENESS_WITHOUT_CALLERS = 0.9;
 
 type ImpactMode = keyof typeof IMPACT_MODE_SETTINGS;
 
@@ -1303,8 +1304,14 @@ function estimateCallerCompleteness(
   node: SoftwareGraphNode,
   report: UnresolvedCallReport | undefined,
 ): number {
-  const knownCount = context.query.callers(node.id).length + 1;
-  return Math.max(MIN_CALLER_COMPLETENESS, knownCount / (knownCount + (report?.total ?? 0)));
+  if (!report?.warning) {
+    return 1;
+  }
+
+  const callerCount = context.query.callers(node.id).length;
+  const knownShare = (callerCount + 1) / (callerCount + 1 + report.total);
+  const maxShare = callerCount === 0 ? MAX_COMPLETENESS_WITHOUT_CALLERS : 1;
+  return Math.max(MIN_CALLER_COMPLETENESS, Math.min(maxShare, knownShare));
 }
 
 function emptyResult(

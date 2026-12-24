@@ -126,4 +126,11 @@ describe("Python call sites", () => {
       possible: [{ line: 47, callee: "self._fallback.send" }, { line: 48, callee: "self._http.send" }],
     });
   });
+
+  it("lists a call through an import that matches a repository path but does not resolve", () => {
+    const jobs = compileFixture(["jobs/src/billing/invoices.py", "jobs/cron/nightly.py"]);
+    const nightlyScript = [...jobs.symbolsById.values()].find((symbol) => symbol.kind === "Script" && symbol.file === "jobs/cron/nightly.py");
+
+    expect(nightlyScript?.metadata?.callSites).toMatchObject({ possible: [{ line: 7, callee: "send_invoice" }] });
+  });
 });

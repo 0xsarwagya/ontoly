@@ -36,6 +36,9 @@ where the graph ends.
   aliases (`import { load as read }`), functions passed as values and
   reflection leave no name to match, so an empty result never proves that a
   function is unused.
+- Some calls are never read, so they are neither edges nor unresolved: those in
+  Go package-level `var` initializers, and in Python decorator arguments,
+  default arguments and class bodies.
 
 ## Framework support
 
