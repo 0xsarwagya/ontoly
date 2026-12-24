@@ -244,6 +244,7 @@ describe("Go call sites", () => {
         "func main() {",
         "\trun()",
         "\tstore.Open()",
+        "\tstore.Generated()",
         "\tfmt.Println(\"ok\")",
         "}",
       ].join("\n"),
@@ -253,9 +254,9 @@ describe("Go call sites", () => {
     const mainScript = generateGoCompilerArtifacts({ project }).symbols.find((symbol) => symbol.file === "cmd/main.go" && symbol.kind === "Script");
 
     expect(mainScript?.metadata?.callSites).toEqual({
-      candidates: 2,
-      resolved: 1,
-      unresolved: [{ line: 12, callee: "store.Open" }],
+      candidates: 3,
+      resolved: 2,
+      unresolved: [{ line: 13, callee: "store.Generated" }],
     });
   });
 });

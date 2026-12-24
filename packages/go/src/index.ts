@@ -9,8 +9,26 @@ import {
   stableHash,
   type SourceSpan,
 } from "@0xsarwagya/ontoly-core";
+import { createSpan as nodeSpan, GoBodyAnalyzer } from "./body";
+import { createGoValueFlow, GoScope, type GoValueFlow, type MutableGoValueFlow } from "./values";
 
-export const GO_SEMANTIC_MODEL_VERSION = "1.1.0";
+export {
+  NIL_VALUE,
+  UNKNOWN_VALUE,
+  type GoAssignment,
+  type GoCallValues,
+  type GoFieldValue,
+  type GoLocalType,
+  type GoPackageValue,
+  type GoReturn,
+  type GoTypeReference,
+  type GoValue,
+  type GoValueFlow,
+  type GoValueId,
+  type GoVariableValue,
+} from "./values";
+
+export const GO_SEMANTIC_MODEL_VERSION = "1.2.0";
 export const GO_ANALYZER_NAME = "go";
 export const GO_ANALYZER_VERSION = "0.1.0";
 
@@ -25,6 +43,7 @@ export interface GoProject {
   readonly root: string;
   readonly files: readonly GoSourceFile[];
   readonly modulePaths: readonly string[];
+  readonly modules: readonly GoModule[];
   readonly packages: readonly GoPackageDecl[];
   readonly structs: readonly GoStruct[];
   readonly interfaces: readonly GoInterface[];
@@ -35,6 +54,7 @@ export interface GoProject {
   readonly constants: readonly GoConstant[];
   readonly variables: readonly GoVariable[];
   readonly calls: readonly GoCall[];
+  readonly flow: GoValueFlow;
   readonly diagnostics: readonly GoDiagnostic[];
   readonly metadata: GoSemanticModelMetadata;
 }
@@ -42,6 +62,12 @@ export interface GoProject {
 export interface GoSemanticModelMetadata {
   readonly fileCount: number;
   readonly parseErrors: number;
+}
+
+/** A `go.mod` file: imports under `path` are the directories under `directory`. */
+export interface GoModule {
+  readonly path: string;
+  readonly directory: string;
 }
 
 export interface GoSourceFile {
@@ -111,6 +137,8 @@ export interface GoMethod {
   readonly name: string;
   readonly receiverType: string;
   readonly receiverName: string;
+  /** The names the receiver gives the type parameters of its type. */
+  readonly typeParameters: readonly string[];
   readonly pointerReceiver: boolean;
   readonly file: string;
   readonly span: SourceSpan;
@@ -202,6 +230,7 @@ interface FileContext {
   readonly constants: GoConstant[];
   readonly variables: GoVariable[];
   readonly calls: GoCall[];
+  readonly flow: MutableGoValueFlow;
   readonly diagnostics: GoDiagnostic[];
 }
 
@@ -228,6 +257,7 @@ export function analyzeGoProject(input: AnalyzeGoProjectInput): GoProject {
   const constants: GoConstant[] = [];
   const variables: GoVariable[] = [];
   const calls: GoCall[] = [];
+  const flow = createGoValueFlow();
   const diagnostics: GoDiagnostic[] = [];
   let parseErrors = 0;
 
@@ -283,17 +313,21 @@ export function analyzeGoProject(input: AnalyzeGoProjectInput): GoProject {
       constants,
       variables,
       calls,
+      flow,
       diagnostics,
     };
 
     walkSourceFile(ctx, tree.rootNode);
   }
 
+  const modules = readModules(input, sourceFiles);
+
   return {
     version: GO_SEMANTIC_MODEL_VERSION,
     root: input.root,
     files: sourceFiles,
-    modulePaths: readModulePaths(input, sourceFiles),
+    modulePaths: [...new Set(modules.map((module) => module.path))].sort(compareCodeUnits),
+    modules,
     packages,
     structs,
     interfaces,
@@ -304,6 +338,7 @@ export function analyzeGoProject(input: AnalyzeGoProjectInput): GoProject {
     constants,
     variables,
     calls,
+    flow,
     diagnostics,
     metadata: { fileCount: sourceFiles.length, parseErrors },
   };
@@ -320,15 +355,14 @@ function readSource(input: AnalyzeGoProjectInput, filePath: string): string | un
   }
 }
 
-// Module paths of the go.mod files above the analyzed files; imports under them are repository packages.
-function readModulePaths(input: AnalyzeGoProjectInput, files: readonly GoSourceFile[]): readonly string[] {
+// The go.mod files above the analyzed files; imports under their paths are repository packages.
+function readModules(input: AnalyzeGoProjectInput, files: readonly GoSourceFile[]): readonly GoModule[] {
   const directories = new Set(files.flatMap((file) => listAncestorDirectories(file.file)));
-  const modulePaths = [...directories].flatMap((directory) => {
+  return [...directories].sort(compareCodeUnits).flatMap((directory) => {
     const goMod = readSource(input, posix.join(directory, "go.mod"));
-    const modulePath = goMod === undefined ? undefined : /^\s*module\s+"?([^"\s]+)"?/m.exec(goMod)?.[1];
-    return modulePath ? [modulePath] : [];
+    const path = goMod === undefined ? undefined : /^\s*module\s+"?([^"\s]+)"?/m.exec(goMod)?.[1];
+    return path ? [{ path, directory }] : [];
   });
-  return [...new Set(modulePaths)].sort(compareCodeUnits);
 }
 
 function listAncestorDirectories(file: string): readonly string[] {
@@ -339,16 +373,6 @@ function listAncestorDirectories(file: string): readonly string[] {
     directory = posix.dirname(directory);
   }
   return [...directories, "."];
-}
-
-function nodeSpan(file: string, node: SyntaxNode): SourceSpan {
-  return {
-    file,
-    startLine: node.startPosition.row + 1,
-    startColumn: node.startPosition.column,
-    endLine: node.endPosition.row + 1,
-    endColumn: node.endPosition.column,
-  };
 }
 
 function isExported(name: string): boolean {
@@ -483,10 +507,7 @@ function processFunctionDeclaration(ctx: FileContext, node: SyntaxNode): void {
     typeParameters,
   });
 
-  const body = node.childForFieldName("body");
-  if (body) {
-    walkForCalls(ctx, body, funcId);
-  }
+  analyzeBody(ctx, node, funcId, typeParameters);
 }
 
 function processMethodDeclaration(ctx: FileContext, node: SyntaxNode): void {
@@ -495,7 +516,7 @@ function processMethodDeclaration(ctx: FileContext, node: SyntaxNode): void {
 
   const methodName = nameNode.text;
   const receiverNode = node.childForFieldName("receiver");
-  const { typeName, paramName, isPointer } = extractReceiver(receiverNode);
+  const { typeName, paramName, isPointer, typeParameters } = extractReceiver(receiverNode);
 
   const fullName = `${typeName}.${methodName}`;
   const methodId = createNodeId({ type: "Method", name: fullName, file: ctx.file });
@@ -508,6 +529,7 @@ function processMethodDeclaration(ctx: FileContext, node: SyntaxNode): void {
     name: fullName,
     receiverType: typeName,
     receiverName: paramName,
+    typeParameters,
     pointerReceiver: isPointer,
     file: ctx.file,
     span: nodeSpan(ctx.file, node),
@@ -516,18 +538,39 @@ function processMethodDeclaration(ctx: FileContext, node: SyntaxNode): void {
     exported: isExported(methodName),
   });
 
+  analyzeBody(ctx, node, methodId, typeParameters);
+}
+
+function analyzeBody(ctx: FileContext, node: SyntaxNode, ownerId: string, typeParameters: readonly string[]): void {
   const body = node.childForFieldName("body");
-  if (body) {
-    walkForCalls(ctx, body, methodId);
-  }
+  if (!body) return;
+
+  const analyzer = new GoBodyAnalyzer(ctx, ownerId);
+  const scope = new GoScope(undefined, typeParameters.map((name) => ({ name })));
+  analyzer.declareTyped(node.childForFieldName("receiver"), scope);
+  analyzer.declareParameters(node.childForFieldName("parameters"), ownerId, scope);
+  analyzer.declareTyped(node.childForFieldName("result"), scope);
+  analyzer.visitBody(body, scope);
+}
+
+// Calls in a package-level initializer belong to the file.
+function recordPackageValues(ctx: FileContext, spec: SyntaxNode): void {
+  const names = spec.childrenForFieldName("name").filter((name) => name.isNamed);
+  const values = new GoBodyAnalyzer(ctx, ctx.moduleId)
+    .visitValues(spec.childForFieldName("value"), names.length, new GoScope());
+  names.forEach((name, index) => {
+    const value = values[index];
+    if (value) ctx.flow.packageValues.push({ file: ctx.file, name: name.text, value });
+  });
 }
 
 function extractReceiver(receiverNode: SyntaxNode | null): {
   typeName: string;
   paramName: string;
   isPointer: boolean;
+  typeParameters: readonly string[];
 } {
-  if (!receiverNode) return { typeName: "", paramName: "", isPointer: false };
+  if (!receiverNode) return { typeName: "", paramName: "", isPointer: false, typeParameters: [] };
 
   let typeName = "";
   let paramName = "";
@@ -561,7 +604,9 @@ function extractReceiver(receiverNode: SyntaxNode | null): {
     }
   }
 
-  return { typeName, paramName, isPointer };
+  const typeParameters = receiverNode.descendantsOfType("type_arguments")
+    .flatMap((typeArguments) => typeArguments.namedChildren.map((argument) => argument.text));
+  return { typeName, paramName, isPointer, typeParameters };
 }
 
 function processTypeDeclaration(ctx: FileContext, node: SyntaxNode): void {
@@ -637,9 +682,7 @@ function processStructType(
       if (field.type !== "field_declaration") continue;
 
       const nameNodes = field.namedChildren.filter(c => c.type === "field_identifier");
-      const typeChild = field.namedChildren.find(c =>
-        c.type !== "field_identifier" && c.type !== "raw_string_literal",
-      );
+      const typeChild = field.childForFieldName("type");
       const tagChild = field.namedChildren.find(c => c.type === "raw_string_literal");
       const tag = tagChild ? tagChild.text.slice(1, -1) : undefined;
 
@@ -738,6 +781,7 @@ function processConstDeclaration(ctx: FileContext, node: SyntaxNode): void {
     const child = node.namedChild(i)!;
     if (child.type === "const_spec") {
       const names = child.namedChildren.filter(c => c.type === "identifier");
+      recordPackageValues(ctx, child);
       const typeNode = child.namedChildren.find(c => c.type === "type_identifier" || c.type === "qualified_type");
       const exprList = child.namedChildren.find(c => c.type === "expression_list");
 
@@ -774,6 +818,7 @@ function processVarDeclaration(ctx: FileContext, node: SyntaxNode): void {
   }
 
   for (const spec of specs) {
+    recordPackageValues(ctx, spec);
     const names = spec.namedChildren.filter(c => c.type === "identifier");
     const typeNode = spec.namedChildren.find(c =>
       c.type !== "identifier" && c.type !== "expression_list",
@@ -802,12 +847,7 @@ function extractParameterList(node: SyntaxNode | null): GoParameter[] {
     const child = node.namedChild(i)!;
     if (child.type === "parameter_declaration") {
       const names = child.namedChildren.filter(c => c.type === "identifier");
-      const typeChild = child.namedChildren.find(c =>
-        c.type !== "identifier" && c.type !== "variadic_parameter_declaration",
-      );
-      const isVariadic = child.namedChildren.some(c => c.type === "variadic_parameter_declaration")
-        || typeChild?.type === "variadic_argument";
-
+      const typeChild = child.childForFieldName("type");
       const typeName = typeChild?.text ?? "";
       if (names.length > 0) {
         for (const n of names) {
@@ -818,7 +858,7 @@ function extractParameterList(node: SyntaxNode | null): GoParameter[] {
       }
     } else if (child.type === "variadic_parameter_declaration") {
       const nameNode = child.namedChildren.find(c => c.type === "identifier");
-      const typeChild = child.namedChildren.find(c => c.type !== "identifier");
+      const typeChild = child.childForFieldName("type");
       params.push({
         name: nameNode?.text ?? "",
         type: typeChild?.text ?? "",
@@ -851,64 +891,4 @@ function extractTypeParameters(node: SyntaxNode | null): string[] {
     }
   }
   return params;
-}
-
-function walkForCalls(ctx: FileContext, node: SyntaxNode, ownerId: string): void {
-  if (node.type === "call_expression") {
-    processCallExpression(ctx, node, ownerId);
-  }
-
-  if (node.type === "go_statement") {
-    for (let i = 0; i < node.namedChildCount; i++) {
-      walkForCalls(ctx, node.namedChild(i)!, ownerId);
-    }
-    return;
-  }
-
-  for (let i = 0; i < node.namedChildCount; i++) {
-    walkForCalls(ctx, node.namedChild(i)!, ownerId);
-  }
-}
-
-function processCallExpression(ctx: FileContext, node: SyntaxNode, ownerId: string): void {
-  const funcNode = node.childForFieldName("function");
-  if (!funcNode) return;
-
-  let calleeName: string | undefined;
-  let receiverName: string | undefined;
-  let methodName: string | undefined;
-
-  if (funcNode.type === "identifier") {
-    calleeName = funcNode.text;
-  } else if (funcNode.type === "selector_expression") {
-    const operand = funcNode.childForFieldName("operand");
-    const field = funcNode.childForFieldName("field");
-    receiverName = operand?.text;
-    methodName = field?.text;
-    calleeName = funcNode.text;
-  } else if (funcNode.type === "parenthesized_expression" || funcNode.type === "type_conversion_expression") {
-    calleeName = funcNode.text;
-  }
-
-  const argList = node.childForFieldName("arguments");
-  const argumentCount = argList?.namedChildCount ?? 0;
-
-  const callId = createNodeId({
-    type: "Function",
-    name: `call:${ctx.file}:${calleeName ?? "unknown"}`,
-    file: ctx.file,
-    signature: `${ownerId}:${node.startPosition.row}:${node.startPosition.column}`,
-  });
-
-  ctx.calls.push({
-    id: callId,
-    file: ctx.file,
-    ownerId,
-    expression: node.text.length > 200 ? node.text.substring(0, 200) : node.text,
-    calleeName,
-    receiverName,
-    methodName,
-    argumentCount,
-    span: nodeSpan(ctx.file, node),
-  });
 }

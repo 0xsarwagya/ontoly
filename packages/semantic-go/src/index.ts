@@ -18,7 +18,6 @@ import {
 import type {
   GoCall,
   GoFunction,
-  GoImport,
   GoMethod,
   GoProject,
   GoSourceFile,
@@ -30,6 +29,9 @@ import {
   type RouteDeclaredFact,
   type SemanticFact,
 } from "@0xsarwagya/ontoly-semantic";
+import { GoResolver, type GoEntity } from "./resolution";
+import { CHI_ROUTER, combinePaths, ECHO_ROUTER, FIBER_ROUTER, GIN_ROUTER, type GoRouterFramework } from "./router-paths";
+import { findFunctionId, GoRouterTracer, type GoRegisteredRoute } from "./routers";
 
 export interface GoFrameworkAnalyzer {
   readonly id: string;
@@ -128,7 +130,17 @@ function addGoRoutes(
     const moduleId = fileIds.get(fact.file);
     if (moduleId) {
       addRouteFact(fact, { moduleId, language: "go", provenance: provenance() }, symbols, relationships);
+      markUnresolvedPrefix(fact, symbols);
     }
+  }
+}
+
+// The route's path then starts after a part that is only known at run time.
+function markUnresolvedPrefix(fact: RouteDeclaredFact, symbols: Map<string, CompilerSymbol>): void {
+  const unresolvedPrefix = fact.metadata?.unresolvedPrefix;
+  const route = symbols.get(fact.routeId);
+  if (unresolvedPrefix !== undefined && route) {
+    symbols.set(route.id, { ...route, metadata: { ...route.metadata, unresolvedPrefix } });
   }
 }
 
@@ -397,10 +409,10 @@ function addGoRelationships(
     }
   }
 
-  const declarations = indexGoDeclarations(project);
+  const structIds = uniqueIds(project.structs.map((struct) => [packageKey(struct.file, struct.name), struct.id]));
 
   for (const method of project.methods) {
-    const owner = methodOwner(method, declarations, fileById);
+    const owner = methodOwner(method, structIds, fileById);
     if (!owner) continue;
     addRelationship(relationships, {
       type: "CONTAINS",
@@ -441,10 +453,14 @@ function addGoRelationships(
     }
   }
 
+  const resolver = findResolver(project);
+  const methodKeys = new Set(project.methods.map((method) => packageKey(method.file, methodName(method))));
   const callSites: CallSite[] = [];
-  for (const call of project.calls) {
-    const targetId = resolveCallTarget(call, declarations);
-    if (isRepositoryCall(call, declarations)) {
+  for (const [index, call] of project.calls.entries()) {
+    const callee = resolver.resolveCallee(index);
+    // Interface methods have no body to point at, and which type implements them is not certain.
+    const targetId = findFunctionId(callee);
+    if (isRepositoryCall(call, callee, methodKeys)) {
       callSites.push({
         file: call.file,
         line: call.span.startLine,
@@ -499,16 +515,6 @@ function addGoRelationships(
   }
 }
 
-interface GoDeclarationIndex {
-  readonly functionIds: ReadonlyMap<string, string>;
-  readonly methodIds: ReadonlyMap<string, string>;
-  readonly structIds: ReadonlyMap<string, string>;
-  readonly importedPackagePaths: ReadonlyMap<string, string>;
-  readonly declaredFunctionKeys: ReadonlySet<string>;
-  readonly declaredMethodKeys: ReadonlySet<string>;
-  readonly modulePaths: readonly string[];
-}
-
 interface MethodOwner {
   readonly id: string;
   readonly kind: "Struct" | "File";
@@ -517,18 +523,6 @@ interface MethodOwner {
 // A Go package is a directory, so declarations are keyed by directory plus name.
 function packageKey(file: string, name: string): string {
   return `${posix.dirname(file)}\0${name}`;
-}
-
-function indexGoDeclarations(project: GoProject): GoDeclarationIndex {
-  return {
-    functionIds: uniqueIds(project.functions.map((func) => [packageKey(func.file, func.name), func.id])),
-    methodIds: uniqueIds(project.methods.map((method) => [packageKey(method.file, methodName(method)), method.id])),
-    structIds: uniqueIds(project.structs.map((struct) => [packageKey(struct.file, struct.name), struct.id])),
-    importedPackagePaths: new Map(project.imports.map((imp) => [`${imp.file}\0${importedPackageName(imp)}`, imp.path])),
-    declaredFunctionKeys: new Set(project.functions.map((func) => packageKey(func.file, func.name))),
-    declaredMethodKeys: new Set(project.methods.map((method) => packageKey(method.file, methodName(method)))),
-    modulePaths: project.modulePaths,
-  };
 }
 
 // Keys declared more than once are dropped: an ambiguous target gets no edge rather than a guessed one.
@@ -547,45 +541,34 @@ function methodName(method: GoMethod): string {
   return method.name.slice(method.name.lastIndexOf(".") + 1);
 }
 
-function importedPackageName(imp: GoImport): string {
-  const lastSegment = imp.path.slice(imp.path.lastIndexOf("/") + 1);
-  return imp.alias ?? lastSegment.replace(/\.v\d+$/, "");
-}
-
 function methodOwner(
   method: GoMethod,
-  declarations: GoDeclarationIndex,
+  structIds: ReadonlyMap<string, string>,
   fileById: ReadonlyMap<string, GoSourceFile>,
 ): MethodOwner | undefined {
-  const structId = declarations.structIds.get(packageKey(method.file, method.receiverType));
+  const structId = structIds.get(packageKey(method.file, method.receiverType));
   if (structId) return { id: structId, kind: "Struct" };
   const fileId = fileById.get(method.file)?.id;
   return fileId ? { id: fileId, kind: "File" } : undefined;
 }
 
-// Calls into other packages (fmt.Println, pkg.Func) are left out until import paths resolve to files.
-function resolveCallTarget(call: GoCall, declarations: GoDeclarationIndex): string | undefined {
-  if (call.receiverName && call.methodName) {
-    const callsImportedPackage = declarations.importedPackagePaths.has(`${call.file}\0${call.receiverName}`);
-    return callsImportedPackage ? undefined : declarations.methodIds.get(packageKey(call.file, call.methodName));
+// Counts calls that resolve or that surely call repository code. A method called on a value of unknown type counts when
+// its package declares a method of that name.
+function isRepositoryCall(call: GoCall, callee: GoEntity, methodKeys: ReadonlySet<string>): boolean {
+  switch (callee.kind) {
+    case "function":
+    case "method":
+    case "interfaceMethod":
+    case "undecided":
+      return true;
+    // A function held in another package's variable: `pkg.Handler()`.
+    case "packageValue":
+      return call.receiverName !== undefined;
+    case "unknown":
+      return call.methodName !== undefined && methodKeys.has(packageKey(call.file, call.methodName));
+    default:
+      return false;
   }
-  return call.calleeName ? declarations.functionIds.get(packageKey(call.file, call.calleeName)) : undefined;
-}
-
-// Counts calls that resolve, name a function or method declared in their package, or call a repository package.
-function isRepositoryCall(call: GoCall, declarations: GoDeclarationIndex): boolean {
-  if (resolveCallTarget(call, declarations)) return true;
-  if (call.receiverName && call.methodName) {
-    const importPath = declarations.importedPackagePaths.get(`${call.file}\0${call.receiverName}`);
-    return importPath === undefined
-      ? declarations.declaredMethodKeys.has(packageKey(call.file, call.methodName))
-      : declarations.modulePaths.some((modulePath) => isWithinModule(importPath, modulePath));
-  }
-  return call.calleeName !== undefined && declarations.declaredFunctionKeys.has(packageKey(call.file, call.calleeName));
-}
-
-function isWithinModule(importPath: string, modulePath: string): boolean {
-  return importPath === modulePath || importPath.startsWith(`${modulePath}/`);
 }
 
 // --- Gin framework analyzer ---
@@ -598,8 +581,6 @@ const GIN_IMPORTS = new Set([
   "github.com/gin-contrib/pprof",
 ]);
 
-const GIN_HTTP_METHODS = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]);
-const CAPITALIZED_HTTP_METHODS = new Set(["Get", "Post", "Put", "Delete", "Patch"]);
 
 export function createGinAnalyzer(): GoFrameworkAnalyzer {
   return {
@@ -627,21 +608,15 @@ export function createGinAnalyzer(): GoFrameworkAnalyzer {
 }
 
 function analyzeGin(project: GoProject): SemanticFact[] {
-  const facts: SemanticFact[] = [];
-  const handlers = goHandlersByName(project);
   const base: Pick<SemanticFact, "analyzerId" | "framework" | "confidence"> = {
     analyzerId: "@0xsarwagya/ontoly-semantic-go:gin",
     framework: "Gin",
     confidence: "inferred",
   };
+  const facts: SemanticFact[] = [...listRouteFacts(project, GIN_ROUTER, base)];
 
   for (const call of project.calls) {
     if (!call.methodName) continue;
-    const routePath = registeredRoutePath(call);
-    if (GIN_HTTP_METHODS.has(call.methodName) && routePath) {
-      facts.push(goRouteFact(handlers, call, call.methodName, routePath, base, "gin"));
-    }
-
     if (call.methodName === "Use") {
       facts.push({
         ...base,
@@ -745,21 +720,15 @@ export function createEchoAnalyzer(): GoFrameworkAnalyzer {
 }
 
 function analyzeEcho(project: GoProject): SemanticFact[] {
-  const facts: SemanticFact[] = [];
-  const handlers = goHandlersByName(project);
   const base: Pick<SemanticFact, "analyzerId" | "framework" | "confidence"> = {
     analyzerId: "@0xsarwagya/ontoly-semantic-go:echo",
     framework: "Echo",
     confidence: "inferred",
   };
+  const facts: SemanticFact[] = [...listRouteFacts(project, ECHO_ROUTER, base)];
 
   for (const call of project.calls) {
     if (!call.methodName) continue;
-    const routePath = registeredRoutePath(call);
-    if (GIN_HTTP_METHODS.has(call.methodName) && routePath) {
-      facts.push(goRouteFact(handlers, call, call.methodName, routePath, base, "echo"));
-    }
-
     if (call.methodName === "Use") {
       facts.push({
         ...base,
@@ -847,22 +816,16 @@ export function createFiberAnalyzer(): GoFrameworkAnalyzer {
 }
 
 function analyzeFiber(project: GoProject): SemanticFact[] {
-  const facts: SemanticFact[] = [];
-  const handlers = goHandlersByName(project);
   const base: Pick<SemanticFact, "analyzerId" | "framework" | "confidence"> = {
     analyzerId: "@0xsarwagya/ontoly-semantic-go:fiber",
     framework: "Fiber",
     confidence: "inferred",
   };
+  const facts: SemanticFact[] = [...listRouteFacts(project, FIBER_ROUTER, base)];
 
   for (const call of project.calls) {
     if (!call.methodName) continue;
     const method = call.methodName;
-    const routePath = registeredRoutePath(call);
-    if (CAPITALIZED_HTTP_METHODS.has(method) && routePath) {
-      facts.push(goRouteFact(handlers, call, method.toUpperCase(), routePath, base, "fiber"));
-    }
-
     if (method === "Use") {
       facts.push({
         ...base,
@@ -948,22 +911,16 @@ export function createChiAnalyzer(): GoFrameworkAnalyzer {
 }
 
 function analyzeChi(project: GoProject): SemanticFact[] {
-  const facts: SemanticFact[] = [];
-  const handlers = goHandlersByName(project);
   const base: Pick<SemanticFact, "analyzerId" | "framework" | "confidence"> = {
     analyzerId: "@0xsarwagya/ontoly-semantic-go:chi",
     framework: "Chi",
     confidence: "inferred",
   };
+  const facts: SemanticFact[] = [...listRouteFacts(project, CHI_ROUTER, base)];
 
   for (const call of project.calls) {
     if (!call.methodName) continue;
     const method = call.methodName;
-    const routePath = registeredRoutePath(call);
-    if (CAPITALIZED_HTTP_METHODS.has(method) && routePath) {
-      facts.push(goRouteFact(handlers, call, method.toUpperCase(), routePath, base, "chi"));
-    }
-
     if (method === "Use") {
       facts.push({
         ...base,
@@ -1203,38 +1160,85 @@ function goHandlersByName(project: GoProject): ReadonlyMap<string, readonly GoHa
   return handlers;
 }
 
-/** The path a router call registers; undefined for look-alikes such as `request.Header.Get("Accept")`. */
-function registeredRoutePath(call: GoCall): string | undefined {
-  const path = call.expression.match(/"([^"]*)"/)?.[1];
-  return call.argumentCount >= 2 && path?.startsWith("/") ? path : undefined;
+type FactOrigin = Pick<SemanticFact, "analyzerId" | "framework" | "confidence">;
+
+const resolvers = new WeakMap<GoProject, GoResolver>();
+const routerTracers = new WeakMap<GoProject, GoRouterTracer>();
+
+function findResolver(project: GoProject): GoResolver {
+  const resolver = resolvers.get(project) ?? new GoResolver(project);
+  resolvers.set(project, resolver);
+  return resolver;
+}
+
+function findRouterTracer(project: GoProject): GoRouterTracer {
+  const tracer = routerTracers.get(project) ?? new GoRouterTracer(project, findResolver(project));
+  routerTracers.set(project, tracer);
+  return tracer;
+}
+
+function listRouteFacts(project: GoProject, framework: GoRouterFramework, origin: FactOrigin): readonly SemanticFact[] {
+  const handlers = goHandlersByName(project);
+  const tracer = findRouterTracer(project);
+  return project.calls.flatMap((call, callIndex) => {
+    if (!call.methodName || !framework.routeMethods.has(call.methodName) || call.argumentCount < 2) return [];
+    const routes = tracer.listRoutes(callIndex).filter((route) => isRouteOf(route, framework));
+    if (routes.length === 0) return [];
+    const handlerId = routeHandlerId(project, callIndex, framework, handlers);
+    return routes.map((route) => goRouteFact(call, route, framework, handlerId, origin));
+  });
+}
+
+/** Leaves out other frameworks' routers and look-alikes such as `request.Header.Get("Accept")`. */
+function isRouteOf({ prefix, path }: GoRegisteredRoute, framework: GoRouterFramework): boolean {
+  if (prefix.framework && prefix.framework !== framework) return false;
+  if (path.text.startsWith("/")) return true;
+  const isKnownPath = path.unresolvedPrefix === undefined && `${prefix.text}${path.text}` !== "";
+  return prefix.framework === framework && isKnownPath;
 }
 
 function goRouteFact(
-  handlers: ReadonlyMap<string, readonly GoHandler[]>,
   call: GoCall,
-  httpMethod: string,
-  path: string,
-  base: Pick<SemanticFact, "analyzerId" | "framework" | "confidence">,
-  goFramework: string,
-): SemanticFact {
-  const routeName = `${httpMethod}:${path}`;
+  { prefix, path }: GoRegisteredRoute,
+  framework: GoRouterFramework,
+  handlerId: string | undefined,
+  origin: FactOrigin,
+): RouteDeclaredFact {
+  const fullPath = combinePaths(prefix, path, framework.joinPath);
+  const httpMethod = call.methodName?.toUpperCase() ?? "";
+  const routeName = `${httpMethod}:${fullPath.text}`;
   return {
-    ...base,
+    ...origin,
     kind: "RouteDeclared",
     routeId: createNodeId({ type: "Route", name: routeName }),
     name: routeName,
     method: httpMethod,
-    path,
+    path: fullPath.text,
+    ...(prefix.text ? { controllerPath: prefix.text, methodPath: path.text } : {}),
     file: call.file,
-    handlerId: routeHandlerId(handlers, call),
+    handlerId,
     mountedById: call.ownerId,
     span: call.span,
-    metadata: { goFramework },
-  } as SemanticFact;
+    metadata: {
+      goFramework: framework.name,
+      ...(fullPath.unresolvedPrefix === undefined ? {} : { unresolvedPrefix: fullPath.unresolvedPrefix }),
+    },
+  };
 }
 
-/** The function or method the route's last argument names; undefined for inline or ambiguous handlers. */
-function routeHandlerId(handlers: ReadonlyMap<string, readonly GoHandler[]>, call: GoCall): string | undefined {
+/** The function or method the handler argument names; undefined for inline or ambiguous handlers. */
+function routeHandlerId(
+  project: GoProject,
+  callIndex: number,
+  framework: GoRouterFramework,
+  handlers: ReadonlyMap<string, readonly GoHandler[]>,
+): string | undefined {
+  const call = project.calls[callIndex];
+  const handlerValue = project.flow.calls[callIndex]?.arguments.at(framework.handlerPosition);
+  if (!call || handlerValue === undefined) return undefined;
+  const handler = findResolver(project).resolve(handlerValue);
+  if (handler.kind !== "unknown") return findFunctionId(handler);
+
   const handlerName = call.expression.match(ROUTE_HANDLER_ARGUMENT)?.[1]?.split(".").pop() ?? "";
   const candidates = handlers.get(handlerName) ?? [];
   const samePackage = candidates.filter((handler) => posix.dirname(handler.file) === posix.dirname(call.file));

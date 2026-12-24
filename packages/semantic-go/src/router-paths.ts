@@ -1,0 +1,98 @@
+import { posix } from "node:path";
+
+/** A path as far as the source tells it. */
+export interface GoPathText {
+  readonly text: string;
+  /** What comes before `text` and is only known at run time, with expressions in braces: `{config.RootPath}/v1`. */
+  readonly unresolvedPrefix?: string | undefined;
+}
+
+export type PathJoiner = (prefix: string, path: string) => string;
+
+export interface GoRouterFramework {
+  readonly name: "gin" | "echo" | "fiber" | "chi";
+  readonly importPath: string;
+  /** Types that always serve from the root, so nothing can prefix them. */
+  readonly rootTypes: ReadonlySet<string>;
+  readonly routeMethods: ReadonlySet<string>;
+  /** Position of the handler among a route's arguments, counted from the end when negative. */
+  readonly handlerPosition: number;
+  readonly joinPath: PathJoiner;
+}
+
+const UPPERCASE_METHODS = new Set(["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]);
+const CAPITALIZED_METHODS = new Set(["Get", "Post", "Put", "Delete", "Patch"]);
+
+export const GIN_ROUTER: GoRouterFramework = {
+  name: "gin",
+  importPath: "github.com/gin-gonic/gin",
+  rootTypes: new Set(["Engine"]),
+  routeMethods: UPPERCASE_METHODS,
+  handlerPosition: -1,
+  joinPath: (prefix, path) => (path === "" && prefix !== "" ? prefix : posix.join("/", prefix, path)),
+};
+
+export const ECHO_ROUTER: GoRouterFramework = {
+  name: "echo",
+  importPath: "github.com/labstack/echo",
+  rootTypes: new Set(["Echo"]),
+  routeMethods: UPPERCASE_METHODS,
+  handlerPosition: 1,
+  joinPath: (prefix, path) => withLeadingSlash(`${prefix}${path}`),
+};
+
+export const FIBER_ROUTER: GoRouterFramework = {
+  name: "fiber",
+  importPath: "github.com/gofiber/fiber",
+  rootTypes: new Set(),
+  routeMethods: CAPITALIZED_METHODS,
+  handlerPosition: -1,
+  joinPath: joinIgnoringTrailingSlash,
+};
+
+export const CHI_ROUTER: GoRouterFramework = {
+  name: "chi",
+  importPath: "github.com/go-chi/chi",
+  rootTypes: new Set(),
+  routeMethods: CAPITALIZED_METHODS,
+  handlerPosition: -1,
+  joinPath: joinIgnoringTrailingSlash,
+};
+
+const FRAMEWORKS = [GIN_ROUTER, ECHO_ROUTER, FIBER_ROUTER, CHI_ROUTER];
+
+export function findRouterFramework(importPath: string): GoRouterFramework | undefined {
+  return FRAMEWORKS.find((framework) =>
+    importPath === framework.importPath || importPath.startsWith(`${framework.importPath}/v`));
+}
+
+export function combinePaths(left: GoPathText, right: GoPathText, joinPath: PathJoiner): GoPathText {
+  if (right.unresolvedPrefix === undefined) {
+    return keepWholeSegments({ text: joinPath(left.text, right.text), unresolvedPrefix: left.unresolvedPrefix });
+  }
+  const unresolvedPrefix = `${left.unresolvedPrefix ?? ""}${left.text}${right.unresolvedPrefix}`;
+  return keepWholeSegments({ text: right.text, unresolvedPrefix });
+}
+
+// After `{name}`, the text up to the next slash belongs to a segment that is not known.
+function keepWholeSegments(path: GoPathText): GoPathText {
+  if (path.unresolvedPrefix === undefined || path.text === "" || path.text.startsWith("/")) return path;
+  const firstSlash = path.text.indexOf("/");
+  const segmentEnd = firstSlash === -1 ? path.text.length : firstSlash;
+  return {
+    text: path.text.slice(segmentEnd),
+    unresolvedPrefix: `${path.unresolvedPrefix}${path.text.slice(0, segmentEnd)}`,
+  };
+}
+
+// Both frameworks serve `/` of a group at the group's own path.
+function joinIgnoringTrailingSlash(prefix: string, path: string): string {
+  const parent = prefix.replace(/\/+$/, "");
+  if (parent !== "" && (path === "" || path === "/")) return withLeadingSlash(parent);
+  return `${withLeadingSlash(parent, "")}${withLeadingSlash(path)}`;
+}
+
+function withLeadingSlash(path: string, whenEmpty = "/"): string {
+  if (path === "") return whenEmpty;
+  return path.startsWith("/") ? path : `/${path}`;
+}
