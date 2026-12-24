@@ -4,6 +4,11 @@ All notable Ontoly changes are tracked here.
 
 ## Unreleased
 
+### Changed
+
+- **Read commands no longer build a missing graph.** `ontoly query`, `search`, `impact` and every other command that reads a graph compiled the whole repository in memory when there was none, which took over 6 minutes on a 13,662-file monorepo and then crashed. They now fail at once with `ONTOLY2002`, exit code 1 and the `ontoly build` command to run; a graph that cannot be read gives `ONTOLY2003`. `ontoly mcp` still builds one at start, as documented. `coverage`, `semantics`, `history` and `enhancer` find the graph `ontoly build` wrote even when `--output` sends their own artifacts elsewhere.
+- **Errors are JSON with `--json`.** A failed command also prints `{"error": {"code", "message", "suggestion", "docs"}}` on stdout. The text on stderr is unchanged.
+
 ### Fixed
 
 - **Go calls into other packages have `CALLS` edges.** No Go call edge crossed a directory, so `ontoly query callers` missed every caller in another package. `pkg.Func` now resolves through the file's imports and the repository's `go.mod` files, and `value.Method` through the static type of the value, in any package. On Woodpecker 1,766 of 6,363 Go call edges now cross a directory, and on Argo CD 18,004 of 37,153. Calls through an interface, on a value of unknown type or to a third-party package still get no edge.
@@ -12,6 +17,8 @@ All notable Ontoly changes are tracked here.
 - **Go routes include the prefix of their group.** Gin, Echo, Fiber and Chi routes had only the path of the last call, so `POST /api/hook` was in the graph as `POST /hook`, and routes with an empty path were missing. Prefixes now follow nested groups, mounts, fields, and groups passed to or returned from functions. When part of a path is only known at run time, `metadata.unresolvedPrefix` or `metadata.unresolvedSuffix` on the route names it. Route ids change with the path.
 - **Long call chains in Go no longer crash the build.** A chain of several thousand calls, or code nested as deep, as generators write it, overflowed the stack.
 - The Go semantic model is now `1.2.0` and the Go frontend cache `1.5.0`, so the first build after upgrading analyzes Go files again.
+- **An ambiguous name lists ten candidates, not all of them.** `ontoly query callers Create` printed 257 KB of ids on a large repository. Commands and MCP tools now give the ten most likely, the total and how to narrow the name. The most likely are exact names first, then source before tests, then the most connected. JSON output adds `candidateCount`.
+- **Queries on large graphs use less CPU, with the same results.** Query indexes are built only when read, free-text matching normalizes only nodes that can match, large artifacts are decoded in one step, and `impact` on an exact id or name skips the semantic index. `stats` and `architecture` no longer slow down with the square of the graph size.
 - **Query results say when callers may be missing.** `ontoly query callers` printed a partial list, or "No callers found", without a word about calls that have no edge, and `ontoly impact` claimed 0.95 confidence on the same graph. `query callers`, `query dependents`, `query related`, `query impact`, `inspect`, `impact` and their MCP counterparts now report the unresolved calls named like the target, with up to 20 locations, source files before tests. An empty result says that it does not prove the function unused.
   - JSON gains `unresolvedCalls` (`name`, `total`, `inTests`, `sites`, `warning`) for functions and methods; `impact` has it in `statistics`, with a `CAPABILITY_UNRESOLVED_CALLS` diagnostic. No existing field changed. Impact and call-hierarchy confidence is scaled by the estimated share of callers the graph holds.
   - Dead-code results mark candidates that share a name with an unresolved call: `statistics.possiblyCalled` in `DeadCode`, `unresolvedCallCount` in MCP `FindDeadCode` and `FindUnusedFeature`.

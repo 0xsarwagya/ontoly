@@ -27,6 +27,8 @@ import {
   createCapabilityRegistry,
   createCapabilityEngine,
   defaultCapabilities,
+  needsSemanticIndex,
+  type CapabilityContext,
   type CapabilityEngine,
   type CapabilityName,
   type CapabilityResult,
@@ -129,6 +131,8 @@ import {
 import { createInteractiveHtmlGraph } from "@0xsarwagya/ontoly-plugin-html";
 import {
   createQueryEngine,
+  describeCandidates,
+  listLikelyCandidates,
   createUnresolvedCallReport,
   type GraphStatistics,
   type GraphTraversal,
@@ -204,6 +208,8 @@ interface CliErrorInput {
   readonly docs?: string | undefined;
   readonly cause?: unknown;
   readonly exitCode?: number | undefined;
+  /** Extra members of the `error` object that `--json` prints. */
+  readonly details?: JsonObject | undefined;
 }
 
 class OntolyCliError extends Error {
@@ -211,6 +217,7 @@ class OntolyCliError extends Error {
   readonly suggestion?: string | undefined;
   readonly docs?: string | undefined;
   readonly exitCode: number;
+  readonly details: JsonObject;
 
   constructor(input: CliErrorInput) {
     super(input.message, { cause: input.cause });
@@ -219,6 +226,7 @@ class OntolyCliError extends Error {
     this.suggestion = input.suggestion;
     this.docs = input.docs;
     this.exitCode = input.exitCode ?? 1;
+    this.details = input.details ?? {};
   }
 }
 
@@ -236,6 +244,8 @@ const ENHANCER_DISK_CACHE_EXCLUDED_ARTIFACTS = new Set(["SemanticIndex", "Semant
 const JSON_WRITE_BUFFER_BYTES = 1024 * 1024;
 // Major bumps on a breaking change to any --json output; additive changes keep it.
 const JSON_OUTPUT_SCHEMA_VERSION = "1.0.0";
+// Their --output names where they write, so the graph may be elsewhere.
+const ARTIFACT_WRITING_COMMANDS: ReadonlySet<string> = new Set(["coverage", "enhancer", "semantics", "history"]);
 const EVIDENCE_PACK_NODE_LIMIT = 20;
 const EVIDENCE_PACK_EDGE_LIMIT = 50;
 const EVIDENCE_PACK_FILE_LIMIT = 10;
@@ -245,6 +255,9 @@ const EVIDENCE_PACK_PER_NODE_EDGE_LIMIT = 8;
 if (isCliEntrypoint()) {
   run(parsed).catch((error) => {
     logger.error(formatCliError(error));
+    if (isJsonRequested(parsed)) {
+      writeJsonOutput({ error: serializeCliError(error) });
+    }
     process.exitCode = error instanceof OntolyCliError ? error.exitCode : 1;
   });
 }
@@ -263,6 +276,10 @@ function canonicalPath(file: string): string {
   } catch {
     return resolve(file);
   }
+}
+
+function isJsonRequested(cli: ParsedCli): boolean {
+  return flagBoolean(cli, "json") || flagString(cli, "format", "") === "json";
 }
 
 function isVersionCommand(cli: ParsedCli): boolean {
@@ -749,11 +766,12 @@ async function semanticCommand(cli: ParsedCli): Promise<void> {
 async function frameworksCommand(cli: ParsedCli): Promise<void> {
   const root = rootFromCli(cli);
   const outputDir = await artifactDirectoryForCli(cli, root);
+  // Loaded first, so that a missing graph fails before the sources are analyzed.
+  const graph = await loadPersistedGraph({ ...cli, positional: [root] });
   const project = await loadOrAnalyzeSemanticModel(root, outputDir);
   const { createDefaultFrameworkRegistry } = await import("@0xsarwagya/ontoly-semantic");
   const registry = createDefaultFrameworkRegistry();
   const detections = registry.detect(project).filter((detection) => detection.detected);
-  const graph = await loadOrBuildGraph({ ...cli, positional: [root] });
   const coverage = analyzeSemanticCoverage(graph);
   const result = {
     repository: graph.repository.name,
@@ -853,7 +871,7 @@ async function inspectCommand(cli: ParsedCli): Promise<void> {
 }
 
 async function graphCommand(cli: ParsedCli): Promise<void> {
-  const graph = await loadOrBuildGraph(cli);
+  const graph = await loadPersistedGraph(cli);
   const format = flagString(cli, "format", flagBoolean(cli, "json") ? "json" : "summary");
 
   if (format === "json") {
@@ -1012,7 +1030,7 @@ function formatDiffSummary(diff: GraphDiff): string {
 }
 
 async function statsCommand(cli: ParsedCli): Promise<void> {
-  const graph = await loadOrBuildGraph(cli);
+  const graph = await loadPersistedGraph(cli);
   const stats = createQueryEngine(graph).stats();
 
   if (flagBoolean(cli, "json")) {
@@ -1024,7 +1042,7 @@ async function statsCommand(cli: ParsedCli): Promise<void> {
 }
 
 async function architectureCommand(cli: ParsedCli): Promise<void> {
-  const graph = await loadOrBuildGraph(cli);
+  const graph = await loadPersistedGraph(cli);
   const query = createQueryEngine(graph);
   const summary = architectureSummary(query);
   const format = flagString(cli, "format", "");
@@ -1062,8 +1080,8 @@ async function capabilityCommand(
   } = {},
 ): Promise<void> {
   const { graph, freshness } = await loadGraphForReading(cli, { positionalRoot: options.positionalRoot ?? false });
-  const engine = await createCapabilityEngineForCli(cli, graph);
   const input = capabilityInputFromCli(cli, options);
+  const engine = await createCapabilityEngineForCli(cli, graph, capability, input);
   if (capability === "ImplementationPlan" && !flagBoolean(cli, "json")) {
     logger.info("implementation-plan: running bounded planner");
   }
@@ -1098,9 +1116,9 @@ async function profileCommand(cli: ParsedCli): Promise<void> {
   if (!flagBoolean(cli, "json")) {
     logger.info(`profile ${target}: loading graph`);
   }
-  const graph = await loadOrBuildGraph(profileCli, { positionalRoot: false });
-  const engine = await createCapabilityEngineForCli(profileCli, graph);
+  const graph = await loadPersistedGraph(profileCli, { positionalRoot: false });
   const input = capabilityInputFromCli(profileCli, capabilityProfileInputOptions(capability));
+  const engine = await createCapabilityEngineForCli(profileCli, graph, capability, input);
   if (!flagBoolean(cli, "json")) {
     logger.info(`profile ${target}: executing bounded capability`);
   }
@@ -1270,7 +1288,7 @@ async function coverageCommand(cli: ParsedCli): Promise<void> {
 
 async function reportCommand(cli: ParsedCli): Promise<void> {
   const target = cli.positional[0] ?? "summary";
-  const graph = await loadOrBuildGraph(cli, { positionalRoot: false });
+  const graph = await loadPersistedGraph(cli, { positionalRoot: false });
   const query = createQueryEngine(graph);
   const report = createReport(query, target);
   const format = flagString(cli, "format", flagBoolean(cli, "json") ? "json" : "markdown");
@@ -1306,7 +1324,7 @@ async function searchCommand(cli: ParsedCli): Promise<void> {
     checkGraphFreshnessForCli(cli, root),
   ]);
   const index = persistedIndex
-    ?? await loadSemanticIndexForCli(cli, await loadOrBuildGraph(cli, { positionalRoot: false }));
+    ?? await loadSemanticIndexForCli(cli, await loadPersistedGraph(cli, { positionalRoot: false }));
   const category = searchCategoryFromCli(cli);
   const limit = flagNumber(cli, "limit", 10);
   const result = executeSearch(index, queryText, category, limit, cli.command);
@@ -1391,7 +1409,7 @@ async function doctorCommand(cli: ParsedCli): Promise<void> {
 
 async function exportCommand(cli: ParsedCli): Promise<void> {
   const target = cli.positional[0] ?? "software-graph.json";
-  const graph = await loadOrBuildGraph(cli, { positionalRoot: false });
+  const graph = await loadPersistedGraph(cli, { positionalRoot: false });
   await writeFile(resolve(target), `${JSON.stringify(graph, null, 2)}\n`, "utf8");
   logger.success(`Exported graph to ${resolve(target)}`);
 }
@@ -1402,7 +1420,7 @@ async function mcpCommand(cli: ParsedCli): Promise<void> {
   const graphPaths = getGraphArtifactPaths({ root: resolve(root), directory });
   // Read before the graph, so a rebuild that lands while it loads still counts as a change.
   const graphModifiedMs = await readGraphModifiedTime(graphPaths);
-  const { graph } = await loadGraphForReading(cli);
+  const [graph] = await Promise.all([loadOrBuildGraph(cli), checkGraphFreshnessForCli(cli, root)]);
 
   if (flagBoolean(cli, "list")) {
     writeJsonOutput(createMcpRuntime(graph).capabilities);
@@ -1705,7 +1723,7 @@ async function enhancerCommand(cli: ParsedCli): Promise<void> {
     case "run": {
       const target = cli.positional[1] ?? "all";
       const root = enhancerRootFromCli(cli, 2);
-      const graph = await loadOrBuildGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const selected = selectEnhancersForRun(enhancers, target);
       const outputDir = flagString(cli, "output", ".ontoly");
       const cache = await createFileEnhancerCache(resolve(root), outputDir);
@@ -1762,7 +1780,7 @@ async function semanticsCommand(cli: ParsedCli): Promise<void> {
 
   switch (action) {
     case "build": {
-      const graph = await loadOrBuildGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const semanticIndex = await loadSemanticIndexForGraph(cli, graph);
       const cache = await createFileEnhancerCache(resolve(root), outputDir);
       const context = createDefaultEnhancerContext({
@@ -1826,7 +1844,7 @@ async function semanticsCommand(cli: ParsedCli): Promise<void> {
         return;
       }
 
-      const graph = await loadOrBuildGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const semanticIndex = await loadSemanticIndexForGraph(cli, graph);
       const intelligence = createIntelligence(graph, { semanticIndex, semantics: artifact });
       const context = {
@@ -1840,7 +1858,7 @@ async function semanticsCommand(cli: ParsedCli): Promise<void> {
     }
 
     case "validate": {
-      const graph = await loadOrBuildGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const artifact = await loadSemanticsArtifactForCli(root, outputDir);
       const issues = validateSemanticsArtifact(artifact, graph);
       const status = issues.some((issue) => issue.severity === "error") ? "FAIL" : "PASS";
@@ -1890,7 +1908,7 @@ async function historyCommand(cli: ParsedCli): Promise<void> {
 
   switch (action) {
     case "build": {
-      const graph = await loadOrBuildGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const semanticIndex = await loadSemanticIndexForGraph(cli, graph);
       const cache = await createFileEnhancerCache(resolve(root), outputDir);
       const context = createDefaultEnhancerContext({
@@ -1951,7 +1969,7 @@ async function historyCommand(cli: ParsedCli): Promise<void> {
     }
 
     case "validate": {
-      const graph = await loadOrBuildGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const artifact = await loadHistoryArtifactForCli(root, outputDir);
       const issues = validateHistoryArtifact(artifact, graph);
       const status = issues.some((issue) => issue.severity === "error") ? "FAIL" : "PASS";
@@ -1982,7 +2000,7 @@ async function historyCommand(cli: ParsedCli): Promise<void> {
     }
 
     default: {
-      const graph = await loadOrBuildGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const semanticIndex = await loadSemanticIndexForGraph(cli, graph);
       const artifact = await loadOrCreateHistoryArtifactForCli(root, outputDir, graph);
       const intelligence = createIntelligence(graph, { semanticIndex, history: artifact });
@@ -2412,36 +2430,83 @@ function sourceSummary(source: RepositorySource): JsonObject {
 
 /**
  * The directory a command reads build artifacts from: `--output` when given, else the one holding the newest
- * Software Graph (`ontoly-output` after `ontoly build`, `.ontoly` after `ontoly analyze`), else `.ontoly`.
+ * Software Graph (`ontoly-output` after `ontoly build`, `.ontoly` after `ontoly analyze`), else `.ontoly`. A command
+ * that writes its own artifacts to `--output` reads from there only when it holds a graph.
  */
 export async function artifactDirectoryForCli(cli: ParsedCli, root: string): Promise<string> {
   const explicit = flagString(cli, "output", "");
-  if (explicit) {
+  if (!explicit) {
+    return (await findGraphArtifactDirectory(resolve(root))) ?? ".ontoly";
+  }
+  if (!ARTIFACT_WRITING_COMMANDS.has(cli.command) || (await hasGraph(root, explicit))) {
     return explicit;
   }
-  return (await findGraphArtifactDirectory(resolve(root))) ?? ".ontoly";
+  return (await findGraphArtifactDirectory(resolve(root))) ?? explicit;
 }
 
-async function loadOrBuildGraph(
+async function hasGraph(root: string, directory: string): Promise<boolean> {
+  return (await readGraphModifiedTime(getGraphArtifactPaths({ root: resolve(root), directory }))) !== undefined;
+}
+
+/** The graph `ontoly build` wrote. Fails when there is none: building one can take minutes, so only the user starts it. */
+async function loadPersistedGraph(
   cli: ParsedCli,
   options: { readonly positionalRoot?: boolean | undefined } = {},
-): Promise<Awaited<ReturnType<typeof buildSoftwareGraph>>> {
+): Promise<SoftwareGraph> {
   const root = rootFromCli(cli, { positional: options.positionalRoot ?? true });
-  const outputDir = await artifactDirectoryForCli(cli, root);
-  const paths = getGraphArtifactPaths({ root: resolve(root), directory: outputDir });
+  const directory = await artifactDirectoryForCli(cli, root);
+
+  if (!(await hasGraph(root, directory))) {
+    throw new OntolyCliError({
+      code: "ONTOLY2002",
+      message: `No Software Graph found in ${resolve(root)}.`,
+      suggestion: `Run ${buildCommandFor(cli, root)} first, then run this command again.`,
+      docs: "docs/troubleshooting.md",
+    });
+  }
 
   try {
-    try {
-      await access(paths.graph);
-    } catch {
-      await access(paths.legacyGraph);
+    const graph: unknown = await loadGraph({ root, directory });
+    if (!isSoftwareGraph(graph)) {
+      throw new Error("The file does not hold a Software Graph.");
     }
-    return await loadGraph({ root, directory: outputDir });
+    return graph;
+  } catch (error) {
+    throw new OntolyCliError({
+      code: "ONTOLY2003",
+      message: `The Software Graph in ${resolve(root, directory)} could not be read.`,
+      suggestion: `Run ${buildCommandFor(cli, root)} to replace it.`,
+      docs: "docs/troubleshooting.md",
+      cause: error,
+    });
+  }
+}
+
+function isSoftwareGraph(value: unknown): value is SoftwareGraph {
+  return isJsonObject(value) && isJsonObject(value.repository) && Array.isArray(value.nodes) && Array.isArray(value.edges);
+}
+
+function buildCommandFor(cli: ParsedCli, root: string): string {
+  const output = flagString(cli, "output", "");
+  const isReadFromOutput = output !== "" && !ARTIFACT_WRITING_COMMANDS.has(cli.command);
+  const target = resolve(root) === process.cwd() ? "." : root;
+  return `ontoly build ${quoteForShell(target)}${isReadFromOutput ? ` --output ${quoteForShell(output)}` : ""}`;
+}
+
+function quoteForShell(argument: string): string {
+  if (/^[\w@%+=:,./-]+$/.test(argument)) {
+    return argument;
+  }
+  return process.platform === "win32" ? `"${argument}"` : `'${argument.replaceAll("'", "'\\''")}'`;
+}
+
+/** For `ontoly mcp` only, which is documented to build a graph at start when none was saved. */
+async function loadOrBuildGraph(cli: ParsedCli): Promise<SoftwareGraph> {
+  try {
+    return await loadPersistedGraph(cli);
   } catch {
-    // Silent, this rebuilt the whole graph on every query and hid that `ontoly build` output was not found.
-    logger.warning(
-      `No usable Software Graph in ${outputDir}/; building one in memory for this command. Run ontoly build . to keep one.`,
-    );
+    const root = rootFromCli(cli);
+    logger.warning(`No usable Software Graph in ${resolve(root)}; building one in memory. Run ${buildCommandFor(cli, root)} to keep one.`);
     return buildSoftwareGraph({ root, passes: await compilerPasses() });
   }
 }
@@ -2452,7 +2517,7 @@ async function loadGraphForReading(
   options: { readonly positionalRoot?: boolean | undefined } = {},
 ): Promise<{ readonly graph: SoftwareGraph; readonly freshness: GraphFreshness | undefined }> {
   const root = rootFromCli(cli, { positional: options.positionalRoot ?? true });
-  const [graph, freshness] = await Promise.all([loadOrBuildGraph(cli, options), checkGraphFreshnessForCli(cli, root)]);
+  const [graph, freshness] = await Promise.all([loadPersistedGraph(cli, options), checkGraphFreshnessForCli(cli, root)]);
   return { graph, freshness };
 }
 
@@ -2496,11 +2561,28 @@ async function loadSemanticIndexForCli(cli: ParsedCli, graph: SoftwareGraph): Pr
   }
 }
 
-async function createCapabilityEngineForCli(cli: ParsedCli, graph: SoftwareGraph): Promise<CapabilityEngine> {
-  const semanticIndex = await loadSemanticIndexForCli(cli, graph);
+/** An engine to run one capability: the semantic index is loaded only when that capability reads it. */
+async function createCapabilityEngineForCli(
+  cli: ParsedCli,
+  graph: SoftwareGraph,
+  capability: CapabilityName,
+  input: JsonObject,
+): Promise<CapabilityEngine> {
   const query = createQueryEngine(graph);
+  if (needsSemanticIndex(capability, query, input)) {
+    await loadSemanticIndexForCli(cli, graph);
+  }
   const history = await loadHistoryArtifactNearGraph(cli, rootFromCli(cli, { positional: false }));
-  const registry = createCapabilityRegistry({ graph, query, semanticIndex, history }, defaultCapabilities());
+  const context: CapabilityContext = {
+    graph,
+    query,
+    history,
+    // The loaded index when there is one: createSemanticIndex returns the one remembered for the graph.
+    get semanticIndex() {
+      return createSemanticIndex(graph);
+    },
+  };
+  const registry = createCapabilityRegistry(context, defaultCapabilities());
   return {
     registry,
     execute: registry.execute,
@@ -3671,7 +3753,8 @@ async function maybeLoadGraphForEnhancerValidation(cli: ParsedCli): Promise<Soft
     return undefined;
   }
   const root = enhancerRootFromCli(cli, 1);
-  return loadOrBuildGraph({ ...cli, positional: [root] });
+  const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
+  return graph;
 }
 
 async function loadSemanticIndexForGraph(cli: ParsedCli, graph: SoftwareGraph): Promise<SemanticIndex> {
@@ -4690,11 +4773,16 @@ function resolveNode(
   }
 
   if (matches.length > 1) {
+    const candidates = listLikelyCandidates(query, value, matches);
     throw new OntolyCliError({
       code: "ONTOLY1003",
-      message: `Ambiguous node "${value}".`,
-      suggestion: `Use one of these stable ids: ${matches.map((match) => match.id).join(", ")}`,
+      message: `Ambiguous node "${value}": it matches ${candidates.total} nodes.`,
+      suggestion: [
+        describeCandidates(candidates),
+        "To narrow it, use a qualified name such as Class.method, or run ontoly inspect <file> to list the ids in a file.",
+      ].join("\n"),
       docs: "docs/getting-started/query-the-graph",
+      details: { candidateCount: candidates.total, candidates: candidates.nodes.map(serializeNode) },
     });
   }
 
@@ -5636,6 +5724,24 @@ function formatCliError(error: unknown): string {
   }
 
   return String(error);
+}
+
+function serializeCliError(error: unknown): JsonObject {
+  if (error instanceof OntolyCliError) {
+    return {
+      code: error.code,
+      message: error.message,
+      suggestion: error.suggestion,
+      docs: error.docs,
+      cause: error.cause === undefined ? undefined : formatErrorCause(error.cause),
+      ...error.details,
+    };
+  }
+
+  return {
+    code: error instanceof HistoryIndexingError ? error.code : "ONTOLY0000",
+    message: formatErrorCause(error),
+  };
 }
 
 function formatErrorCause(cause: unknown): string {
