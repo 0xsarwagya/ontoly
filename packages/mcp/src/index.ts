@@ -31,7 +31,12 @@ import {
   type HistoryArtifact,
   type NodeHistory,
 } from "@0xsarwagya/ontoly-enhancer-history";
-import { createQueryEngine, type GraphTraversal, type QueryEngine } from "@0xsarwagya/ontoly-query";
+import {
+  createQueryEngine,
+  createUnresolvedCallReport,
+  type GraphTraversal,
+  type QueryEngine,
+} from "@0xsarwagya/ontoly-query";
 
 export * from "./json-rpc";
 
@@ -225,7 +230,13 @@ function defaultCapabilities(options: McpRuntimeOptions = {}): readonly Register
     ], (query, input) => serializeTraversal(query.dependencies(resolveNode(query, input).id, readNumber(input, "depth", 3)))),
     capability("FindDependents", "Trace inbound dependency relationships for a node.", idInput(), traversalOutput(), [
       { input: { id: "mod:src/auth.ts", depth: 2 } },
-    ], (query, input) => serializeTraversal(query.dependents(resolveNode(query, input).id, readNumber(input, "depth", 3)))),
+    ], (query, input) => {
+      const node = resolveNode(query, input);
+      return {
+        ...serializeTraversal(query.dependents(node.id, readNumber(input, "depth", 3))),
+        ...unresolvedCallFields(query, node),
+      };
+    }),
     capability("TraceExecution", "Trace CALLS relationships from a function or method.", idInput(), traversalOutput(), [
       { input: { id: "fn:src/index.ts:main", depth: 5 } },
     ], (query, input) => serializeTraversal(query.trace(resolveNode(query, input, ["Function", "Method"]).id, { depth: readNumber(input, "depth", 5) }))),
@@ -244,13 +255,13 @@ function defaultCapabilities(options: McpRuntimeOptions = {}): readonly Register
     capability("FindCycles", "Find deterministic graph cycles.", objectInput(), objectOutput(), [
       { input: {} },
     ], (query) => ({ cycles: query.detectCycles().map((cycle) => [...cycle]) })),
-    capability("FindDeadCode", "Find functions and methods without inbound CALLS edges.", objectInput(), arrayOutput("nodes"), [
+    capability("FindDeadCode", "Find functions and methods without inbound CALLS edges. A node with unresolvedCallCount above 0 may be in use.", objectInput(), arrayOutput("nodes"), [
       { input: {} },
     ], (query) =>
       query.findNodes()
         .filter((node) => node.type === "Function" || node.type === "Method")
         .filter((node) => query.callers(node.id).length === 0)
-        .map(serializeNode)),
+        .map((node) => serializeUnusedNode(query, node))),
     capability("FindEntrypoints", "Find functions, methods, and modules with no inbound structural or call edges.", objectInput(), arrayOutput("nodes"), [
       { input: {} },
     ], (query) =>
@@ -296,9 +307,9 @@ function defaultCapabilities(options: McpRuntimeOptions = {}): readonly Register
     capability("FindConfigurationUsage", "Find configuration and environment variable usage edges.", objectInput(), objectOutput(), [
       { input: {} },
     ], (query) => findConfigurationUsage(query)),
-    capability("FindUnusedFeature", "Find services, routes, functions, and methods with no inbound semantic usage.", objectInput(), arrayOutput("nodes"), [
+    capability("FindUnusedFeature", "Find services, routes, functions, and methods with no inbound semantic usage. A node with unresolvedCallCount above 0 may be in use.", objectInput(), arrayOutput("nodes"), [
       { input: {} },
-    ], (query) => findUnusedFeature(query).map(serializeNode)),
+    ], (query) => findUnusedFeature(query).map((node) => serializeUnusedNode(query, node))),
 	    capability("GraphStatistics", "Return deterministic graph statistics.", objectInput(), objectOutput(), [
 	      { input: {} },
 	    ], (query) => serializeUnknown(query.stats())),
@@ -589,7 +600,17 @@ function inspectNode(
     related: query.related(node.id, relationships).map(serializeNode),
     incoming: query.incoming(node.id, relationships).map(serializeEdge),
     outgoing: query.outgoing(node.id, relationships).map(serializeEdge),
+    ...unresolvedCallFields(query, node),
   };
+}
+
+function unresolvedCallFields(query: QueryEngine, node: SoftwareGraphNode): JsonObject {
+  const unresolvedCalls = createUnresolvedCallReport(query, node);
+  return unresolvedCalls ? { unresolvedCalls } : {};
+}
+
+function serializeUnusedNode(query: QueryEngine, node: SoftwareGraphNode): JsonObject {
+  return { ...serializeNode(node), unresolvedCallCount: query.unresolvedCallsTo(node.id).length };
 }
 
 function findResponsibleFunction(query: QueryEngine, value: string): JsonObject {
@@ -1019,6 +1040,14 @@ function deriveConfidence(result: JsonValue): JsonObject {
     };
   }
 
+  if (mayMissCallers(result)) {
+    return {
+      level: "medium",
+      score: 0.5,
+      reason: "Callers may be missing: a call is unresolved, or none was found. Search the source.",
+    };
+  }
+
   if (evidence.nodes > 0 || evidence.edges > 0 || evidence.statistics) {
     return {
       level: "high",
@@ -1032,6 +1061,26 @@ function deriveConfidence(result: JsonValue): JsonObject {
     score: 0.5,
     reason: "The capability executed deterministically but returned limited graph evidence.",
   };
+}
+
+// The report sits on the result, or in `statistics` of a semantic capability; unused-code lists carry a count per node.
+function mayMissCallers(result: JsonValue): boolean {
+  if (Array.isArray(result)) {
+    return result.some((item) => isJsonObject(item) && item.unresolvedCallCount !== undefined);
+  }
+
+  if (!isJsonObject(result)) {
+    return false;
+  }
+
+  const statistics = isJsonObject(result.statistics) ? result.statistics : {};
+  const report = result.unresolvedCalls ?? statistics.unresolvedCalls;
+  const hasUnusedCandidates = statistics.possiblyCalled !== undefined && statistics.candidates !== 0;
+  return hasUnusedCandidates || (isJsonObject(report) && report.warning !== undefined);
+}
+
+function isJsonObject(value: JsonValue | undefined): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 interface EvidenceCounts {

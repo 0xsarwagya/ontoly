@@ -7,6 +7,13 @@ All notable Ontoly changes are tracked here.
 ### Fixed
 
 - **Large repositories build without extra settings.** `ontoly build .` ran out of memory on a 13,652-file monorepo with Node's default heap. A build no longer keeps the TypeScript program in memory after analysis, and hashes the graph without first turning it into one string. It also runs in a thread that may use up to three quarters of the machine's memory, instead of Node's default limit, and reports `ONTOLY4003` when that is not enough. A heap limit set with `NODE_OPTIONS` is left as it is. The graph is unchanged.
+- **Query results say when callers may be missing.** `ontoly query callers` printed a partial list, or "No callers found", without a word about calls that have no edge, and `ontoly impact` claimed 0.95 confidence on the same graph. `query callers`, `query dependents`, `query related`, `query impact`, `inspect`, `impact` and their MCP counterparts now report the unresolved calls named like the target, with up to 20 locations, source files before tests. An empty result says that it does not prove the function unused.
+  - JSON gains `unresolvedCalls` (`name`, `total`, `inTests`, `sites`, `warning`) for functions and methods; `impact` has it in `statistics`, with a `CAPABILITY_UNRESOLVED_CALLS` diagnostic. No existing field changed. Impact and call-hierarchy confidence is scaled by the estimated share of callers the graph holds.
+  - Dead-code results mark candidates that share a name with an unresolved call: `statistics.possiblyCalled` in `DeadCode`, `unresolvedCallCount` in MCP `FindDeadCode` and `FindUnusedFeature`.
+  - Frontends now also keep calls whose target is unknown when the repository declares the called name, as `callSites.possible` on the file's node. Calls that can be traced to a dependency or the standard library are left out, and coverage does not count `possible` calls.
+  - A Go import path ending in a major version, such as `github.com/acme/forge/v2`, is now read as package `forge` instead of `v2`.
+  - A TypeScript call that stops at a workspace package (`pkg:@scope/name`) counts as unresolved in coverage when the repository declares its name, so `Calls: TS/JS` can drop in monorepos.
+  - The TypeScript, Python and Go frontend caches are bumped, so the first build after upgrading analyzes source files again.
 
 ## 1.4.1
 

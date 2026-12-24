@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import ts from "typescript";
 import {
@@ -10,6 +11,8 @@ import {
   stableHash,
   stableHashValue,
   stableStringify,
+  findCalledName,
+  type CallResolution,
   type CallSite,
   type DiagnosticSeverity,
   type JsonObject,
@@ -339,6 +342,8 @@ interface AnalyzerContext {
   readonly exports: TypeScriptExport[];
   readonly calls: TypeScriptCall[];
   readonly callSites: Map<ts.CallExpression, CallSite>;
+  readonly callableNames: Set<string>;
+  readonly manifests: PackageManifests;
   readonly decorators: TypeScriptDecorator[];
   readonly types: TypeScriptTypeReference[];
   readonly heritage: TypeScriptHeritage[];
@@ -524,6 +529,8 @@ function collectTypeScriptProject(input: AnalyzeTypeScriptProjectInput): TypeScr
   const projectMethodsByQualifiedName = new Map<string, string>();
   const declarationIds = new Map<ts.Node, string>();
   const contexts: AnalyzerContext[] = [];
+  const callableNames = new Set<string>();
+  const manifests = readPackageManifests(root, relativeFiles, input.host ?? ts.sys);
   const filesModel: TypeScriptSourceFile[] = [];
   const resolveTsConfig = input.host ? undefined : createTsConfigResolver(root, program.getCompilerOptions());
 
@@ -563,6 +570,8 @@ function collectTypeScriptProject(input: AnalyzeTypeScriptProjectInput): TypeScr
       exports: [],
       calls: [],
       callSites: new Map(),
+      callableNames,
+      manifests,
       decorators: [],
       types: [],
       heritage: [],
@@ -631,6 +640,12 @@ function collectTypeScriptProject(input: AnalyzeTypeScriptProjectInput): TypeScr
     collectDeclarationSemantics(context);
   }
 
+  for (const symbol of symbols.values()) {
+    if (symbol.kind === "Function" || symbol.kind === "Method") {
+      callableNames.add(unqualifiedName(symbol.name));
+    }
+  }
+
   for (const context of contexts) {
     collectCalls(context);
     collectModuleSemantics(context);
@@ -672,6 +687,40 @@ function collectTypeScriptProject(input: AnalyzeTypeScriptProjectInput): TypeScr
       fileCount: filesModel.length,
       symbolCount: symbols.size,
     },
+  };
+}
+
+interface PackageManifests {
+  readonly packageNames: ReadonlySet<string>;
+  readonly dependencyNames: ReadonlySet<string>;
+}
+
+// Reads the package.json files above the analyzed files.
+function readPackageManifests(
+  root: string,
+  relativeFiles: ReadonlySet<string>,
+  host: Pick<ts.CompilerHost, "readFile">,
+): PackageManifests {
+  const directories = new Set<string>();
+
+  for (const file of relativeFiles) {
+    let directory = dirname(file);
+
+    while (!directories.has(directory)) {
+      directories.add(directory);
+      directory = dirname(directory);
+    }
+  }
+
+  const manifests = [...directories].map((directory): JsonObject => {
+    const manifestPath = join(root, directory, "package.json");
+    return ts.readConfigFile(manifestPath, (path) => host.readFile(path)).config ?? {};
+  });
+  const dependencyFields = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"];
+  return {
+    packageNames: new Set(manifests.map((manifest) => manifest.name).filter((name) => typeof name === "string")),
+    dependencyNames: new Set(manifests.flatMap((manifest) =>
+      dependencyFields.flatMap((field) => Object.keys(manifest[field] ?? {})))),
   };
 }
 
@@ -2032,7 +2081,7 @@ function collectExecutableFacts(
       const targetId = resolveCallTarget(context, node.expression, scopedVariableTypes);
       const call = callModel(context, ownerId, node, targetId);
       context.calls.push(call);
-      recordRepositoryCallSite(context, node, call);
+      recordCallSite(context, node, call);
     }
 
     if (ts.isThrowStatement(node) && node.expression) {
@@ -2077,14 +2126,60 @@ function collectExecutableFacts(
 
 // A call counts when it reaches a repository declaration, or when its callee is rooted at `this`/`super` or a
 // name bound in the repository and the checker binds it to a repository file.
-function recordRepositoryCallSite(context: AnalyzerContext, node: ts.CallExpression, call: TypeScriptCall): void {
-  if (!callsRepositoryCode(context, node.expression, call.targetId)) {
-    return;
+function recordCallSite(context: AnalyzerContext, node: ts.CallExpression, call: TypeScriptCall): void {
+  const wasResolved = context.callSites.get(node)?.resolution === "resolved";
+  const resolution = wasResolved ? "resolved" : classifyCall(context, node.expression, call.targetId);
+
+  if (resolution) {
+    context.callSites.set(node, { file: call.file, line: call.span.startLine, callee: call.expression, resolution });
+  }
+}
+
+function classifyCall(
+  context: AnalyzerContext,
+  callee: ts.Expression,
+  targetId: string | undefined,
+): CallResolution | undefined {
+  if (callsRepositoryCode(context, callee, targetId)) {
+    return isRepositoryDeclaration(context, targetId) ? "resolved" : "unresolved";
   }
 
-  const wasResolved = context.callSites.get(node)?.isResolved === true;
-  const isResolved = wasResolved || isRepositoryDeclaration(context, call.targetId);
-  context.callSites.set(node, { file: call.file, line: call.span.startLine, callee: call.expression, isResolved });
+  const calledName = findCalledName(callee.getText(context.sourceFile));
+
+  if (!calledName || !context.callableNames.has(calledName)) {
+    return undefined;
+  }
+
+  // The target is matched by name, so `context.logger.audit` can point at an unrelated `logger` import.
+  if (targetId && isImportBinding(context, findCalleeRoot(callee))) {
+    return classifyPackageCall(context, targetId.slice("pkg:".length));
+  }
+
+  return mayReachRepositoryCallable(context, callee) ? "possible" : undefined;
+}
+
+// A workspace package is repository code. A name no manifest declares can be a path alias that did not resolve.
+function classifyPackageCall(context: AnalyzerContext, packageName: string): CallResolution | undefined {
+  if (context.manifests.packageNames.has(packageName)) {
+    return "unresolved";
+  }
+
+  const isExternal = context.manifests.dependencyNames.has(packageName) || isBuiltin(packageName);
+  return isExternal ? undefined : "possible";
+}
+
+// The checker found no declaration, one that holds whatever was destructured into it, or, for a member, one outside
+// node_modules: repository source, or the built types of a workspace package.
+function mayReachRepositoryCallable(context: AnalyzerContext, callee: ts.Expression): boolean {
+  const declarations = symbolForCallExpression(context, callee)?.declarations ?? [];
+
+  if (declarations.length === 0) {
+    return true;
+  }
+
+  return declarations.some((declaration) => ts.isIdentifier(callee)
+    ? ts.isBindingElement(declaration)
+    : !normalizePath(declaration.getSourceFile().fileName).includes("/node_modules/"));
 }
 
 function callsRepositoryCode(context: AnalyzerContext, callee: ts.Expression, targetId: string | undefined): boolean {
@@ -2109,6 +2204,15 @@ function findCalleeRoot(callee: ts.Expression): ts.Expression {
   }
 
   return root;
+}
+
+function isImportBinding(context: AnalyzerContext, root: ts.Expression): boolean {
+  if (!ts.isIdentifier(root) || !context.importedIdentifiers.has(root.text)) {
+    return false;
+  }
+
+  const declarations = context.checker.getSymbolAtLocation(root)?.declarations ?? [];
+  return !declarations.some((declaration) => ts.findAncestor(declaration, ts.isFunctionLike));
 }
 
 function isRepositoryBinding(context: AnalyzerContext, name: string): boolean {

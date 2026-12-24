@@ -95,6 +95,24 @@ would break their consumers:
 The validation-lab scripts behind `validate`, `evaluate`, `leaderboard`,
 `benchmark semantic` and `benchmark performance` print their own output.
 
+### Unresolved calls
+
+`query callers`, `query dependents`, `query related`, `query impact` and
+`inspect` add `unresolvedCalls` when the target is a function or method.
+`impact` puts it in `statistics`, adds a `CAPABILITY_UNRESOLVED_CALLS`
+diagnostic and lowers its confidence.
+
+- `name`: the called name that was matched.
+- `total` and `inTests`: how many calls with that name have no edge, and how many
+  of them are in test files.
+- `sites`: the first 20 as `{ file, line, callee, isTest }`, source files first.
+- `warning`: set when `total` is above 0, or when no caller was found at all.
+
+When the target of `query callers` is anything else and has no callers, the
+result has a `warning` instead. The other commands do not add it.
+
+The text output prints the same warning and sites below the result.
+
 ## Interactive Folder Selection
 
 When `ontoly build` or `ontoly output` runs in an interactive terminal without a
