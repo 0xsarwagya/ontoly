@@ -21,13 +21,17 @@ function runCli(args: readonly string[], input = ""): ReturnType<typeof spawnSyn
 // Needs a build, which CI runs before the tests.
 describe.skipIf(!existsSync(cli))("CLI input handling", () => {
   it("keeps the argument after a boolean flag as the query", () => {
-    const result = runCli(["search", "--json", "helper"]);
+    const cwd = repositoryWithOneFunction();
+    spawnSync(process.execPath, [cli, "build", "."], { cwd, encoding: "utf8" });
+
+    const result = spawnSync(process.execPath, [cli, "search", "--json", "helper"], { cwd, encoding: "utf8" });
 
     expect(JSON.parse(String(result.stdout)).query).toBe("helper");
   });
 
   it("reads the semantics inspect query from the first argument, not as the root", () => {
     const cwd = repositoryWithOneFunction();
+    spawnSync(process.execPath, [cli, "build", "."], { cwd, encoding: "utf8" });
     spawnSync(process.execPath, [cli, "semantics", "build", "."], { cwd, encoding: "utf8" });
 
     const result = spawnSync(process.execPath, [cli, "semantics", "inspect", "helper", "--json"], { cwd, encoding: "utf8" });
