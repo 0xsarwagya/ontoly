@@ -52,6 +52,7 @@ const MAX_ANNOTATION_LENGTH = 1_000;
 const RECEIVER_ROOT = "self";
 const PROPERTY_DECORATORS = new Set(["property", "cached_property", "functools.cached_property"]);
 const IDENTIFIER = /^[\p{L}_][\p{L}\p{N}_]*$/u;
+const CLASS_OBJECT = /^(?:type|Type|typing\.Type)\[([^]+)\]$/;
 const PROPERTY_REDEFINITION = /\.(?:setter|deleter|getter)$/;
 // Decorators after which a call still returns what the function returns.
 const TRANSPARENT_DECORATORS = new Set([
@@ -88,7 +89,7 @@ export class PythonTypeInference {
   private readonly methodClassIds: ReadonlyMap<string, string>;
   private readonly inferred = new Map<string, TypeCandidates>();
   private readonly texts = new Map<PythonBinding, string | undefined>();
-  private readonly mutatedMembers: ReadonlySet<string>;
+  private mutatedMembers: ReadonlySet<string> = new Set();
   private inferenceDepth = 0;
 
   constructor(project: PythonProject, private readonly names: PythonNameResolver) {
@@ -105,6 +106,8 @@ export class PythonTypeInference {
     this.classesById = new Map(project.classes.map((cls) => [cls.id, cls]));
     this.methodClassIds = new Map(project.methods.map((method) => [method.id, method.classId]));
     this.mutatedMembers = this.collectMutatedMembers(project.mutations);
+    // Types inferred while collecting did not know the mutated members yet.
+    this.inferred.clear();
   }
 
   contextOf(scopeId: string): EvaluationContext | undefined {
@@ -142,7 +145,7 @@ export class PythonTypeInference {
     return this.moduleBindings(this.names.locateMember(owner.file, member));
   }
 
-  /** Whether code outside tests assigns to `variable.member`. */
+  /** Whether code assigns to `variable.member`. */
   isMemberReassigned([binding]: readonly PythonBinding[], member: string): boolean {
     return binding !== undefined && this.mutatedMembers.has(memberKey(binding, member));
   }
@@ -161,7 +164,7 @@ export class PythonTypeInference {
 
   private variableText(reference: PythonReference, scope: PythonScope, depth: number): string | undefined {
     const [binding, ...others] = this.resolveVariable(reference, scope);
-    if (!binding || others.length > 0 || this.isReassignedFromOutside(binding)) return undefined;
+    if (!binding || binding.isParameter || others.length > 0 || this.isReassignedFromOutside(binding)) return undefined;
     if (!this.texts.has(binding)) {
       this.texts.set(binding, undefined);
       this.texts.set(binding, this.resolveText(binding.value, this.scopeOf(binding), depth + 1));
@@ -174,13 +177,21 @@ export class PythonTypeInference {
     return this.mutatedMembers.has(locationKey(binding.scopeId, binding.name));
   }
 
+  /** Whether the first member of `variable.member` is assigned to anywhere, such as `client.send = stub`. */
+  isReplacedMember({ root, path: [member] }: PythonReference, scope: PythonScope): boolean {
+    return member !== undefined && this.isMemberReassigned(this.resolveVariable({ root, path: [] }, scope), member);
+  }
+
+  // What a test assigns to the application's variables does not change the application.
   private collectMutatedMembers(mutations: readonly PythonMutation[]): ReadonlySet<string> {
     return new Set(mutations.flatMap(({ scopeId, target: { root, path } }) => {
       const scope = this.scopes.get(scopeId);
       const member = path.at(-1);
-      if (!scope || member === undefined || root === RECEIVER_ROOT || isTestFile(scope.file)) return [];
-      const [owner] = this.resolveVariable({ root, path: path.slice(0, -1) }, scope);
-      const [moduleMember] = this.resolveVariable({ root, path }, scope);
+      if (!scope || member === undefined || root === RECEIVER_ROOT) return [];
+      const findChanged = (reference: PythonReference) => this.resolveVariable(reference, scope)
+        .find((binding) => !isTestFile(scope.file) || isTestFile(this.scopeOf(binding).file));
+      const owner = findChanged({ root, path: path.slice(0, -1) });
+      const moduleMember = findChanged({ root, path });
       return [
         ...owner ? [memberKey(owner, member)] : [],
         ...moduleMember ? [locationKey(moduleMember.scopeId, moduleMember.name)] : [],
@@ -191,6 +202,11 @@ export class PythonTypeInference {
   evaluateClass(reference: PythonReference, scope: PythonScope): PythonClass | undefined {
     const { types: [type, ...others], isComplete } = this.evaluate(reference, { scope });
     return isComplete && others.length === 0 && type?.kind === "class" ? type.cls : undefined;
+  }
+
+  evaluateCallable(reference: PythonReference, scope: PythonScope): PythonCallable | undefined {
+    const { types: [type, ...others], isComplete } = this.evaluate(reference, { scope });
+    return isComplete && others.length === 0 && type?.kind === "callable" ? type.callable : undefined;
   }
 
   repositoryAncestors(cls: PythonClass): readonly PythonClass[] {
@@ -221,12 +237,16 @@ export class PythonTypeInference {
     context: EvaluationContext,
   ): { readonly candidates: TypeCandidates; readonly path: readonly string[] } {
     if (root === NONE_ROOT) return { candidates: path.length === 0 ? NONE : UNKNOWN, path: [] };
+    if (this.isReplacedMember({ root, path }, context.scope)) return { candidates: UNKNOWN, path: [] };
     const local = this.findLocalBindings(context.scope, root);
-    if (local) return { candidates: this.bindingsType(local, context.receiver), path };
     const receiverKind = RECEIVER_KINDS.get(root);
-    if (receiverKind && context.receiver) {
-      return { candidates: certain({ kind: receiverKind, cls: context.receiver }), path };
+    const receiver = receiverKind && context.receiver ? certain({ kind: receiverKind, cls: context.receiver }) : undefined;
+    if (local) {
+      const bound = this.bindingsType(local, context.receiver);
+      // `self = None` ends a method without changing what the calls before it reach.
+      return { candidates: receiver && isOnlyNone(bound) ? receiver : bound, path };
     }
+    if (receiver) return { candidates: receiver, path };
     const importedSteps = this.countImportedSteps(root, path, context.scope.file);
     const location = this.names.locate(context.scope.file, [root, ...path.slice(0, importedSteps)].join("."));
     return { candidates: this.locationType(location), path: path.slice(importedSteps) };
@@ -314,14 +334,25 @@ export class PythonTypeInference {
   }
 
   // An annotation holds for the value assigned with it, not for what the name is bound to elsewhere.
-  private assignedType(
-    { annotation, value }: PythonBinding | PythonInstanceAttribute,
-    context: EvaluationContext,
-  ): TypeCandidates {
+  private assignedType(binding: PythonBinding | PythonInstanceAttribute, context: EvaluationContext): TypeCandidates {
+    const { annotation, value } = binding;
+    if ("isParameter" in binding && binding.isParameter) return this.parameterType(binding, context);
     const valueType = this.expressionType(value, context);
     if (annotation === undefined) return valueType;
     const annotated = this.annotationType(annotation, context);
     return { types: merge([annotated, valueType]).types, isComplete: annotated.isComplete };
+  }
+
+  // A default is only one of the values an unannotated parameter may have.
+  private parameterType({ annotation, value }: PythonBinding, { scope, receiver }: EvaluationContext): TypeCandidates {
+    const context = { scope: this.definingScope(scope), receiver };
+    if (annotation !== undefined) return this.annotationType(annotation, context);
+    return { types: this.expressionType(value, context).types, isComplete: false };
+  }
+
+  // Annotations and defaults are evaluated around the function, not in its body.
+  private definingScope(scope: PythonScope): PythonScope {
+    return this.scopes.get(scope.classScopeId ?? scope.parentId ?? "") ?? scope;
   }
 
   private expressionType(expression: PythonExpression | undefined, context: EvaluationContext): TypeCandidates {
@@ -340,18 +371,20 @@ export class PythonTypeInference {
     const scope = this.scopes.get(definition.scopeId ?? "");
     if (!scope) return UNKNOWN;
     if (definition.returnAnnotation !== undefined) {
-      const definedIn = this.scopes.get(scope.classScopeId ?? scope.parentId ?? "") ?? scope;
-      return this.annotationType(definition.returnAnnotation, { scope: definedIn, receiver });
+      return this.annotationType(definition.returnAnnotation, { scope: this.definingScope(scope), receiver });
     }
     return this.inferOnce([scope.id, CALL_STEP, receiver?.id], () =>
       merge((definition.returnValues ?? []).map((value) => this.expressionType(value, { scope, receiver }))));
   }
 
+  // `type[T]` is the class `T` itself.
   // `T`, `"T"`, `T | None`, `Optional[T]`, `Annotated[T, ...]` and `T[Args]` are instances of the class `T`.
   private annotationType(annotation: string, { scope, receiver }: EvaluationContext): TypeCandidates {
     const members = splitAnnotation(annotation).filter((member) => member !== NONE_ROOT);
     return merge(members.map((member) => {
       if (receiver && /^(?:typing\.)?Self$/.test(member)) return certain({ kind: "instance", cls: receiver });
+      const classObject = CLASS_OBJECT.exec(member)?.[1];
+      if (classObject) return asClassObject(this.annotationType(classObject, { scope, receiver }));
       const className = /^([A-Za-z_][\w.]*)(?:\[[^]*\])?$/.exec(member)?.[1];
       if (!className || this.isShadowed(className.split(".")[0] ?? "", scope)) return UNKNOWN;
       const cls = this.names.findClass(this.names.locateDotted(scope.file, className));
@@ -396,6 +429,14 @@ function memberKey(binding: PythonBinding, member: string): string {
 
 function certain(type: PythonType): TypeCandidates {
   return { types: [type], isComplete: true };
+}
+
+function isOnlyNone({ types, isComplete }: TypeCandidates): boolean {
+  return isComplete && types.length === 0;
+}
+
+function asClassObject({ types, isComplete }: TypeCandidates): TypeCandidates {
+  return { types: types.map((type) => type.kind === "instance" ? { kind: "class", cls: type.cls } : type), isComplete };
 }
 
 function merge(candidates: readonly TypeCandidates[]): TypeCandidates {

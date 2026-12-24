@@ -5,6 +5,7 @@ import {
   type PythonCall,
   type PythonCallArgument,
   type PythonClass,
+  type PythonExpression,
   type PythonMethod,
   type PythonParameter,
   type PythonProject,
@@ -47,6 +48,7 @@ const EMPTY_TEXT = /^(?:""|'')$/;
 export class FastApiRouters {
   private readonly types: PythonTypeInference;
   private readonly mounts: ReadonlyMap<string, readonly Mount[]>;
+  private readonly forwardingClasses = new Map<string, boolean>();
   private readonly prefixes = new Map<string, readonly RouterPrefix[]>();
 
   constructor(private readonly project: PythonProject) {
@@ -118,14 +120,35 @@ export class FastApiRouters {
   }
 
   private describeConstructor(binding: PythonBinding, scope: PythonScope): Router | undefined {
-    const [value] = binding.value ?? [];
-    if (typeof value !== "object" || binding.value?.length !== 1 || value.path.at(-1) !== CALL_STEP) return undefined;
-    const callee = { root: value.root, path: value.path.slice(0, -1) };
+    const callee = readCallee(binding.value);
+    if (!callee || binding.isParameter) return undefined;
     const cls = this.types.evaluateClass(callee, scope);
-    const baseName = cls ? this.findFrameworkBase(cls) : callee.path.at(-1) ?? callee.root;
-    if (baseName !== APP_CLASS && baseName !== ROUTER_CLASS) return undefined;
+    const baseName = this.findRouterClass(callee, scope);
+    if (!baseName) return this.isRouterFactory(callee, scope) ? { isApp: false, prefix: undefined } : undefined;
     const callArguments = binding.callArguments ?? [];
     return { isApp: baseName === APP_CLASS, prefix: this.readConstructorPrefix(callArguments, scope, cls) };
+  }
+
+  private findRouterClass(callee: PythonReference, scope: PythonScope): string | undefined {
+    const cls = this.types.evaluateClass(callee, scope);
+    const baseName = cls ? this.findFrameworkBase(cls) : callee.path.at(-1) ?? callee.root;
+    return baseName === APP_CLASS || baseName === ROUTER_CLASS ? baseName : undefined;
+  }
+
+  // `def make_router(): return APIRouter(...)`, also through a local variable.
+  private isRouterFactory(callee: PythonReference, scope: PythonScope): boolean {
+    const factory = this.types.evaluateCallable(callee, scope);
+    const factoryScope = this.types.contextOf(factory?.scopeId ?? "")?.scope;
+    if (!factory || !factoryScope) return false;
+    return (factory.returnValues ?? []).some((returned) => {
+      const [reference] = returned ?? [];
+      const isVariable = typeof reference === "object" && reference.path.length === 0;
+      const values = isVariable ? this.types.resolveVariable(reference, factoryScope).map((item) => item.value) : [returned];
+      return values.some((value) => {
+        const constructor = readCallee(value);
+        return constructor !== undefined && this.findRouterClass(constructor, factoryScope) !== undefined;
+      });
+    });
   }
 
   private readConstructorPrefix(
@@ -149,6 +172,14 @@ export class FastApiRouters {
 
   // `def __init__(self, prefix="", **kwargs): super().__init__(prefix=prefix, **kwargs)` keeps the caller's prefix.
   private forwardsPrefix(cls: PythonClass): boolean {
+    const known = this.forwardingClasses.get(cls.id);
+    if (known !== undefined) return known;
+    const isForwarded = this.areInitsForwarding(cls);
+    this.forwardingClasses.set(cls.id, isForwarded);
+    return isForwarded;
+  }
+
+  private areInitsForwarding(cls: PythonClass): boolean {
     return this.types.repositoryAncestors(cls).every((ancestor) => {
       const methods = this.project.methods.filter((method) => method.classId === ancestor.id);
       const scopeIds = new Set(methods.map((method) => method.scopeId));
@@ -182,6 +213,12 @@ export class FastApiRouters {
       || mutations.some((item) => item.scopeId === method.scopeId && item.target.root === name)
       || calls.some((call) => call.ownerId === method.id && call.reference?.root === name && call.methodName !== undefined);
   }
+}
+
+function readCallee(expression: PythonExpression | undefined): PythonReference | undefined {
+  const [value] = expression ?? [];
+  if (typeof value !== "object" || expression?.length !== 1 || value.path.at(-1) !== CALL_STEP) return undefined;
+  return { root: value.root, path: value.path.slice(0, -1) };
 }
 
 interface MountedRouter {

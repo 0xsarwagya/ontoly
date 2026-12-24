@@ -136,6 +136,7 @@ export interface PythonParameter {
   readonly name: string;
   readonly annotation?: string | undefined;
   readonly defaultValue?: string | undefined;
+  readonly defaultExpression?: PythonExpression | undefined;
   readonly kind: "positional" | "keyword" | "star" | "double_star";
 }
 
@@ -1033,6 +1034,7 @@ function extractParameters(funcNode: SyntaxNode): PythonParameter[] {
         result.push({
           name: nameNode?.text ?? param.text,
           defaultValue: valueNode?.text,
+          defaultExpression: valueNode ? readExpression(valueNode) : undefined,
           kind: "positional",
         });
         break;

@@ -354,6 +354,50 @@ def items(): pass
     })).toEqual(["GET:/items"]);
   });
 
+  it.each(["trace", "options", "patch"])("does not take a bare @%s() of another library for a route", (verb) => {
+    expect(routesOf({
+      "jobs.py": `
+from app.tracing import ${verb}
+@${verb}()
+def job(): pass
+`,
+    })).toEqual([]);
+  });
+
+  it("counts a computed path on a router from a factory function as missed", () => {
+    const compiled = compileSources({
+      "app.py": `
+from fastapi import APIRouter
+import settings
+def make_router():
+    router = APIRouter()
+    return router
+router = make_router()
+@router.get(settings.HEALTH)
+def health(): pass
+`,
+    });
+    expect(compiled.symbolNamed("script:app.py:app.py")?.metadata?.routeDeclarations)
+      .toEqual({ declared: 1, missing: [{ line: 8, declaration: "@router.get" }] });
+  });
+
+  it("checks a router subclass once, not for every route", () => {
+    const MAX_MILLISECONDS = 6_000;
+    const routes = Array.from({ length: 600 }, (_, index) => `@router.get("/${index}")\ndef route${index}(): pass\n`).join("");
+    const calls = `def work(job):\n${"    job.run()\n".repeat(20_000)}`;
+    const started = performance.now();
+    routesOf({
+      "app.py": `
+from fastapi import APIRouter
+class Router(APIRouter):
+    def __init__(self, prefix="", **options):
+        super().__init__(prefix=prefix, **options)
+router = Router(prefix="/users")
+${routes}${calls}`,
+    });
+    expect(performance.now() - started).toBeLessThan(MAX_MILLISECONDS);
+  });
+
   it("does not take the methods of an HTTP client or a cache for routes", () => {
     expect(routesOf({
       "client.py": `

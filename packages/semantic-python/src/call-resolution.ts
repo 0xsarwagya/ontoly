@@ -72,7 +72,8 @@ export class PythonCallResolver {
     const receiver = this.types.evaluate({ root: reference.root, path: reference.path.slice(0, -1) }, context);
     const members = this.types.evaluate(reference, context);
     // Calling what a property returns also runs the property, which is the method the call names.
-    const property = this.findCalledProperty(receiver, call.methodName);
+    const isReplaced = this.types.isReplacedMember(reference, context.scope);
+    const property = isReplaced ? undefined : this.findCalledProperty(receiver, call.methodName);
     return { ...(property ?? members), receivers: receiver.types };
   }
 

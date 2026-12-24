@@ -34,6 +34,8 @@ export interface PythonBinding {
   readonly name: string;
   readonly annotation?: string | undefined;
   readonly value?: PythonExpression | undefined;
+  // A parameter's value is its default.
+  readonly isParameter?: boolean | undefined;
   // The arguments of the outermost call, when the value is one.
   readonly callArguments?: readonly PythonCallArgument[] | undefined;
 }
@@ -96,7 +98,7 @@ export function openFunctionScope(
   parameters.forEach((parameter, index) => {
     if (index === 0 && hasReceiver && IMPLICIT_RECEIVERS.has(parameter.name)) return;
     const annotation = parameter.kind === "positional" ? parameter.annotation : undefined;
-    ctx.bindings.push({ scopeId: scope.id, name: parameter.name, annotation });
+    ctx.bindings.push({ scopeId: scope.id, name: parameter.name, annotation, value: parameter.defaultExpression, isParameter: true });
   });
 }
 

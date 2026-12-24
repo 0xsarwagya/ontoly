@@ -73,6 +73,10 @@ the unresolved count of `ontoly coverage`.
 Generated code is read up to a limit: a chain of more than 64 attributes and
 calls, or a concatenation of more than 64 parts, counts as unknown.
 
+An attribute that the class body sets to `None` has a type only when `self` or an
+annotation gives it one. A value assigned through `cls`, the class name or an
+instance elsewhere is not read.
+
 A function passed as a value (`schedule(purge_exports)`) is not a call and gets
 no edge, as in TypeScript and Go.
 
@@ -117,17 +121,21 @@ Prefixes may be literals, f-strings, concatenations or variables assigned once.
 A router mounted in several places gets one route for each.
 
 When a prefix is computed, a router is assigned twice, its `prefix` is changed
-after construction or by a subclass, or it never reaches a `FastAPI()` app, the route keeps the end of the path that is certain
-and carries `isPathPartial: true` in its metadata. A decorator whose own path or
-methods are computed gets no route. `ontoly coverage` counts it as missed and
-lists it as `file:line decorator`.
+after construction or by a subclass, or it never reaches a `FastAPI()` app, the
+route keeps the end of the path that is certain and carries `isPathPartial: true`
+in its metadata. A decorator whose own path or methods are computed gets no
+route. `ontoly coverage` counts it as missed and lists it as
+`file:line decorator`.
 
 A decorated method counts as a route when its receiver is a known router or the
 file imports FastAPI, because HTTP clients and caches use the same verbs.
 
+A bare verb such as `@get("/items")` counts only when it is imported straight from
+a framework that offers one: Litestar, Starlite, BlackSheep, Esmerald or Ravyn.
+
 Not read, and not counted by coverage: a computed path on a receiver that is not
 a known router, routes registered with `add_api_route()`, and routers created in
-a loop or by a factory function.
+a loop. A router that a factory function returns has an uncertain prefix.
 
 ## Determinism
 

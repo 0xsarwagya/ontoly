@@ -74,17 +74,39 @@ export class PythonNameResolver {
 
   /** The class and its ancestors in method resolution order, up to the first base outside the repository. */
   linearizeAncestors(cls: PythonClass): readonly Ancestor[] {
-    const known = this.ancestors.get(cls.id);
-    if (known) return known;
-    this.ancestors.set(cls.id, [cls, undefined]);
+    const parentsOfOpened = new Map<string, readonly Ancestor[]>();
+    const pending = [cls];
+    for (let current = pending.at(-1); current; current = pending.at(-1)) {
+      const parents = parentsOfOpened.get(current.id);
+      if (parents) {
+        this.ancestors.set(current.id, [current, ...this.mergeParents(parents)]);
+        parentsOfOpened.delete(current.id);
+      }
+      if (this.ancestors.has(current.id)) {
+        pending.pop();
+        continue;
+      }
+      // A class that inherits from itself has no certain order.
+      this.ancestors.set(current.id, [current, undefined]);
+      const foundParents = this.findParents(current);
+      parentsOfOpened.set(current.id, foundParents);
+      pending.push(...foundParents.flatMap((parent) => parent && !this.ancestors.has(parent.id) ? [parent] : []));
+    }
+    return this.ancestors.get(cls.id) ?? [cls, undefined];
+  }
+
+  private findParents(cls: PythonClass): readonly Ancestor[] {
     const bases = cls.bases
       .map((base) => ({ base, baseClass: this.findBaseClass(cls, base) }))
       .filter(({ base, baseClass }) => baseClass || !INERT_BASES.has(base))
       .map(({ baseClass }) => baseClass);
-    const parents = cls.hasComputedBase ? [undefined, ...bases] : bases;
-    const linearized = [cls, ...mergeAncestors([...parents.map((base) => this.linearizeBase(base)), parents])];
-    this.ancestors.set(cls.id, linearized);
-    return linearized;
+    return cls.hasComputedBase ? [undefined, ...bases] : bases;
+  }
+
+  private mergeParents(parents: readonly Ancestor[]): readonly Ancestor[] {
+    const sequences = parents.map((parent) => parent ? this.ancestors.get(parent.id) ?? [undefined] : [undefined]);
+    const [onlySequence] = sequences;
+    return sequences.length === 1 && onlySequence ? onlySequence : mergeAncestors([...sequences, parents]);
   }
 
   /** Resolves `name` or `owner.member` (module attribute or class member) to its declaration. */
@@ -164,10 +186,6 @@ export class PythonNameResolver {
     const baseClass = this.findClass(this.locateDotted(cls.file, base));
     // `class User(User):` extends an imported User, which the local declaration shadows here.
     return baseClass?.id === cls.id ? undefined : baseClass;
-  }
-
-  private linearizeBase(base: Ancestor): readonly Ancestor[] {
-    return base ? this.linearizeAncestors(base) : [undefined];
   }
 
   private importBindings(imp: PythonImport): readonly ImportBinding[] {

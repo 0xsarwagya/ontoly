@@ -17,6 +17,10 @@ function callsWithStore(source: string): readonly string[] {
   return callsOf({ "store.py": STORE, "main.py": `from store import OtherStore, Store\n${source}` });
 }
 
+function callSitesOf(source: string): unknown {
+  return compileSources({ "main.py": source }).symbolNamed("script:main.py:main.py")?.metadata?.callSites;
+}
+
 describe("Python calls through re-exports", () => {
   const urls = { "services/urls/recipe_urls.py": "def tag_url(): pass\ndef _private(): pass\n" };
 
@@ -106,6 +110,46 @@ def run(recipes: Recipes):
   });
 });
 
+describe("Python calls on names a function reuses", () => {
+  it("read an annotation outside the function whose parameter has the module's name", () => {
+    expect(callsOf({
+      "config.py": "class Config:\n    def load(self): pass\n",
+      "main.py": `
+import config
+class Runner:
+    def __init__(self, config: config.Config):
+        self.config = config
+    def run(self):
+        self.config.load()
+`,
+    })).toEqual(["Runner.run -> Config.load"]);
+  });
+
+  it("keep their target when the method ends with self = None", () => {
+    expect(callsOf({
+      "main.py": "class Runner:\n    def step(self): pass\n    def run(self):\n        self.step()\n        self = None\n",
+    })).toEqual(["Runner.run -> Runner.step"]);
+  });
+
+  it("read a type[T] return as the class itself", () => {
+    expect(callsWithStore("def pick() -> type[\"Store\"]: return Store\ndef run():\n    pick().save()\n"))
+      .toEqual(["run -> Store.save", "run -> pick"]);
+  });
+
+  it("count a parameter that defaults to a function as unresolved", () => {
+    expect(callSitesOf("def info(): pass\ndef run(info=info):\n    info()\n"))
+      .toMatchObject({ resolved: 0, unresolved: [{ line: 3, callee: "info" }] });
+  });
+
+  it.each([
+    ["a replaced method", "    store.save = stub\n    store.save()\n", "store.save"],
+    ["a replaced attribute", "    store.child = stub\n    store.child.save()\n", "store.child.save"],
+  ])("list %s as a possible call", (_name, body, callee) => {
+    const source = `class Store:\n    child: "Store"\n    def save(self): pass\ndef run(stub):\n    store = Store()\n${body}`;
+    expect(callSitesOf(source)).toMatchObject({ resolved: 0, possible: [{ line: 7, callee }] });
+  });
+});
+
 describe("Python calls on a rebound name", () => {
   it("are listed as unresolved calls on the file", () => {
     const compiled = compileSources({
@@ -131,6 +175,12 @@ describe("Python calls in generated code", () => {
   ])("compiles a file with thousands of %s", (_name, source) => {
     const lastCopy = `v${DEPTH}.save()\n`;
     expect(callsOf({ "main.py": `def f(): pass\nv0 = 1\n${source}def run():\n    f()\n    ${lastCopy}` })).toEqual(["run -> f"]);
+  });
+
+  it("compiles thousands of classes that inherit from each other", () => {
+    const classes = Array.from({ length: DEPTH }, (_, index) => `class C${index + 1}(C${index}): pass\n`).join("");
+    expect(callsOf({ "main.py": `class C0:\n    def save(self): pass\n${classes}def run(last: C${DEPTH}):\n    last.save()\n` }))
+      .toEqual(["run -> C0.save"]);
   });
 
   it("compiles thousands of modules that re-export each other", () => {

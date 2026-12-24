@@ -10,13 +10,15 @@ import type { PythonBinding, PythonDecorator, PythonProject } from "@0xsarwagya/
 import type { RouteDeclaredFact, SemanticFact } from "@0xsarwagya/ontoly-semantic";
 import { FastApiRouters, type RouterPrefix } from "./fastapi-routers";
 import type { PythonFrameworkAnalyzer } from "./index";
-import { readStringList } from "./resolution";
+import { locationKey, readStringList } from "./resolution";
 import { analyzeTypes, type PythonTypeInference } from "./type-inference";
 
 const ANALYZER_ID = "@0xsarwagya/ontoly-semantic-python:fastapi";
 const ANALYZER_VERSION = "1.1.0";
 
 const HTTP_METHODS = new Set(["get", "post", "put", "delete", "patch", "head", "options", "trace"]);
+// Frameworks whose verb decorators are plain functions: `from litestar import get`.
+const BARE_VERB_FRAMEWORKS = new Set(["litestar", "starlite", "blacksheep", "esmerald", "ravyn"]);
 const MULTI_METHOD_DECORATOR = "api_route";
 const DEFAULT_METHOD = "GET";
 
@@ -161,6 +163,7 @@ function findRouteDeclarations(project: PythonProject, routers: FastApiRouters):
   const { types } = analyzeTypes(project);
   // HTTP clients and caches decorate methods with the same verbs, so a method needs a sign of FastAPI.
   const fastApiFiles = new Set(project.imports.filter((item) => isFastApiModule(item.module)).map((item) => item.file));
+  const bareVerbs = findBareVerbs(project);
   const functions = project.functions.flatMap((item) => item.decorators.map((decorator) =>
     ({ decorator, isStrict: false, owner: { mountedById: item.id, handlerId: item.id, span: item.span } })));
   const methods = project.methods.flatMap((item) => item.decorators.map((decorator) =>
@@ -168,6 +171,8 @@ function findRouteDeclarations(project: PythonProject, routers: FastApiRouters):
   const nested = project.nestedDecorators.map((decorator) =>
     ({ decorator, isStrict: true, owner: { mountedById: decorator.targetId, span: decorator.span } }));
   return [...functions, ...methods, ...nested].flatMap(({ decorator, isStrict, owner }) => {
+    const isBareVerb = decorator.reference?.path.length === 0;
+    if (isBareVerb && (isStrict || !bareVerbs.has(locationKey(decorator.file, decorator.reference.root)))) return [];
     const declaration = readRouteDeclaration(decorator, owner, types);
     if (!declaration) return [];
     const isRouter = routers.isRouter(declaration.router);
@@ -177,13 +182,20 @@ function findRouteDeclarations(project: PythonProject, routers: FastApiRouters):
   });
 }
 
+// Tracing and patching libraries name their decorators `trace` and `patch` too.
+function findBareVerbs(project: PythonProject): ReadonlySet<string> {
+  return new Set(project.imports
+    .filter((item) => !item.relative && BARE_VERB_FRAMEWORKS.has(item.module.replace(/\..*/, "")))
+    .flatMap((item) => item.names.map((name) => locationKey(item.file, name.alias ?? name.name))));
+}
+
 function readRouteDeclaration(
   decorator: PythonDecorator,
   owner: RouteOwner,
   types: PythonTypeInference,
 ): RouteDeclaration | undefined {
   // `@router.get("/users")`, or `@get("/users")` on a function.
-  const isBareVerb = decorator.reference?.path.length === 0 && owner.classId === undefined;
+  const isBareVerb = decorator.reference?.path.length === 0;
   const verb = decorator.reference?.path.at(-1) ?? (isBareVerb ? decorator.reference?.root : undefined) ?? "";
   const scope = types.contextOf(decorator.scopeId ?? "")?.scope;
   const isRouteVerb = HTTP_METHODS.has(verb) || verb === MULTI_METHOD_DECORATOR;
