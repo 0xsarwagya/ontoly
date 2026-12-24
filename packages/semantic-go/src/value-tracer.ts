@@ -8,12 +8,11 @@ import {
   type EnteringCalls,
   type Outcome,
 } from "./trace-outcomes";
-import { findFunctionDeclaration, type GoValueIndex } from "./value-index";
+import { findFunctionDeclaration, type GoParameterValue, type GoValueIndex } from "./value-index";
 
 const MAX_VALUE_HOPS = 64;
 const UNNAMED_VALUE = "…";
 
-export type GoParameterValue = Extract<GoValue, { kind: "parameter" }>;
 export type ReadValue<T> = (valueId: GoValueId, entered: EnteringCalls) => readonly Outcome<T>[];
 
 interface Creation {

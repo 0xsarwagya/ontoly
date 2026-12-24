@@ -112,12 +112,17 @@ known, and its metadata names the rest in braces:
 
 - `router.Group(config.RootPath).GET("/users", list)` is `GET:/users` with
   `metadata.unresolvedPrefix` `{config.RootPath}`.
-- `router.GET("/files/"+name, show)` is `GET:/files/{name}` with
+- `router.GET("/files/"+name, show)` is `GET:/files/` with
   `metadata.unresolvedSuffix` `{name}`: everything from the first unknown part on.
-- `router.GET(entry.path, show)` is `GET:{entry.path}`, as nothing of it is known.
+- `router.GET(entry.path, show)` makes no route, as nothing of its path is known.
+  `ontoly coverage` counts it as a missed route.
 
-A method of the repository named `GET` is not a route; the routes its body
-registers are.
+A call such as `server.GET("/users", list)` to a method of the repository is a
+route when the method's type holds or embeds a router. The call gives the route's
+method, path and handler. The router's prefix is added when the method's body
+passes the path unchanged to one router whose prefix is known; otherwise
+`metadata.unresolvedPrefix` names the object, here `{server}`. The registrations
+in the body that use the caller's path are not routes themselves.
 
 Constants, `path.Join` and `fmt.Sprintf` with known text are read. These are only
 known at run time:
@@ -128,9 +133,18 @@ known at run time:
   passed to code outside the repository, such as a decoder
 - a parameter without a caller in the repository
 
-If a route with an unknown prefix would share its name with another route, its
-name contains the prefix: `GET:{config.RootPath}/users`. Test files do not add prefixes to
+If a route with an unknown part would share its name with another route, its name
+is the whole path in braces, such as `GET:{config.RootPath}/users` or
+`GET:{/files/{name}}`, which no real path equals. Test files do not add prefixes to
 production routes.
+
+Known limits:
+
+- A path or prefix with more than 1,024 possible values counts as unknown.
+- A router function that is called again only for `chi.Walk` also gives its routes
+  without the prefix of its mount.
+- A `doc.go` that declares `package documentation` next to a package of another
+  name can hide that package from the calls into it.
 
 Each analyzer registers deterministic facts through
 [Framework Analyzer API](framework-analyzer-api.md).

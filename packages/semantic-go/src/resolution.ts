@@ -72,6 +72,8 @@ export class GoResolver {
   readonly #project: GoProject;
   readonly #packages: GoPackageIndex;
   readonly #entities = new Map<GoValueId, GoEntity>();
+  /** How many type names are being looked up inside each other. */
+  #typeDepth = 0;
 
   constructor(project: GoProject) {
     this.#project = project;
@@ -93,6 +95,10 @@ export class GoResolver {
     const underlying = this.#underlyingType(type);
     const hasElements = underlying.kind === "list" || underlying.kind === "channel" || underlying.kind === "map";
     return hasElements ? this.resolveType(underlying.element) : undefined;
+  }
+
+  hasMethod(type: GoType, name: string): boolean {
+    return type.kind === "named" && (type.package.methodsByType.get(type.name)?.has(name) ?? false);
   }
 
   /** What the call calls. */
@@ -151,7 +157,7 @@ export class GoResolver {
     }
   }
 
-  resolveType(reference: GoTypeReference, hops = 0): GoType {
+  resolveType(reference: GoTypeReference): GoType {
     const shape = parseGoType(reference.text);
     switch (shape.kind) {
       case "list":
@@ -162,7 +168,7 @@ export class GoResolver {
       case "function":
         return { kind: "function", results: shape.results.map((text) => ({ ...reference, text })) };
       case "named":
-        return this.#resolveNamedType(reference, shape.qualifier, shape.name, hops);
+        return this.#resolveNamedType(reference, shape.qualifier, shape.name);
       case "struct":
         return { kind: "struct", fields: shape.fields, scope: reference };
       case "other":
@@ -189,17 +195,25 @@ export class GoResolver {
     }
   }
 
-  #resolveNamedType(reference: GoTypeReference, qualifier: string | undefined, name: string, hops: number): GoType {
-    if (hops > MAX_TYPE_HOPS) return UNKNOWN_TYPE;
+  // Invalid code can name a type by itself, directly or through variables; every such walk comes back here.
+  #resolveNamedType(reference: GoTypeReference, qualifier: string | undefined, name: string): GoType {
+    if (this.#typeDepth > MAX_TYPE_HOPS) return UNKNOWN_TYPE;
+    this.#typeDepth += 1;
+    try {
+      return this.#findNamedType(reference, qualifier, name);
+    } finally {
+      this.#typeDepth -= 1;
+    }
+  }
+
+  #findNamedType(reference: GoTypeReference, qualifier: string | undefined, name: string): GoType {
     const localType = qualifier ? undefined : reference.localTypes.filter((type) => type.name === name).at(-1);
     if (localType) {
-      return localType.underlying
-        ? this.resolveType({ ...reference, text: localType.underlying }, hops + 1)
-        : UNKNOWN_TYPE;
+      return localType.underlying ? this.resolveType({ ...reference, text: localType.underlying }) : UNKNOWN_TYPE;
     }
     const entity = qualifier
-      ? this.#selectExported(this.#packages.findImport(reference.file, qualifier), name, reference.file, hops)
-      : this.#resolveName(reference.file, name, hops);
+      ? this.#selectExported(this.#packages.findImport(reference.file, qualifier), name, reference.file)
+      : this.#resolveName(reference.file, name);
     if (entity.kind === "type") return entity.type;
     return entity.kind === "external" ? { kind: "external", path: entity.path, name } : UNKNOWN_TYPE;
   }
@@ -215,7 +229,7 @@ export class GoResolver {
       case "text":
         return { kind: "value", type: { kind: "external", path: BUILTIN_PATH, name: "string" } };
       case "name":
-        return this.#resolveName(value.file, value.name, 0);
+        return this.#resolveName(value.file, value.name);
       case "variable":
         return this.#resolveVariable(value.type, value.assigned[0]);
       case "selection":
@@ -243,31 +257,31 @@ export class GoResolver {
     return firstValue === undefined ? UNKNOWN : { kind: "value", type: this.typeOf(this.resolve(firstValue)) };
   }
 
-  #resolveName(file: string, name: string, hops: number): GoEntity {
+  #resolveName(file: string, name: string): GoEntity {
     const own = this.#packages.findPackage(file);
     const declared = own?.declarations.get(name);
-    if (own && declared) return this.#toEntity(own, name, declared, hops);
+    if (own && declared) return this.#toEntity(own, name, declared);
 
     const imported = this.#packages.findImport(file, name);
     if (imported) return { kind: "package", target: imported };
 
-    if (EXPORTED_NAME.test(name)) return this.#resolveDotImported(file, name, hops);
+    if (EXPORTED_NAME.test(name)) return this.#resolveDotImported(file, name);
     if (BUILTIN_TYPES.has(name)) return { kind: "type", type: { kind: "external", path: BUILTIN_PATH, name } };
     return BUILTIN_FUNCTIONS.has(name) ? { kind: "builtin", name } : UNKNOWN;
   }
 
-  #resolveDotImported(file: string, name: string, hops: number): GoEntity {
+  #resolveDotImported(file: string, name: string): GoEntity {
     return this.#packages.listDotImports(file)
-      .map((target) => this.#selectExported(target, name, file, hops))
+      .map((target) => this.#selectExported(target, name, file))
       .find((entity) => entity.kind !== "external" && entity.kind !== "undecided") ?? UNKNOWN;
   }
 
-  #toEntity(declaringPackage: GoPackage, name: string, declaration: GoDeclaration, hops: number): GoEntity {
+  #toEntity(declaringPackage: GoPackage, name: string, declaration: GoDeclaration): GoEntity {
     switch (declaration.kind) {
       case "function":
         return { kind: "function", declaration: declaration.declaration };
       case "type":
-        return { kind: "type", type: this.#resolveDeclaredType(declaringPackage, name, declaration.variants, hops) };
+        return { kind: "type", type: this.#resolveDeclaredType(declaringPackage, name, declaration.variants) };
       case "value": {
         const type = this.typeOf(this.#resolveVariable(declaration.type, declaration.initial?.value));
         return { kind: "packageValue", package: declaringPackage, name, type };
@@ -277,21 +291,21 @@ export class GoResolver {
     }
   }
 
-  #resolveDeclaredType(declaringPackage: GoPackage, name: string, variants: readonly GoTypeDeclaration[], hops: number): GoType {
+  #resolveDeclaredType(declaringPackage: GoPackage, name: string, variants: readonly GoTypeDeclaration[]): GoType {
     const isAlias = variants.some((variant) => variant.kind === "definition" && variant.declaration.isAlias);
     if (!isAlias) return { kind: "named", package: declaringPackage, name, variants };
     const [only, ...others] = variants;
     return only?.kind === "definition" && others.length === 0
-      ? this.resolveType(toUnderlyingReference(only.declaration), hops + 1)
+      ? this.resolveType(toUnderlyingReference(only.declaration))
       : UNKNOWN_TYPE;
   }
 
-  #selectExported(target: GoImportTarget | undefined, name: string, file: string, hops: number): GoEntity {
+  #selectExported(target: GoImportTarget | undefined, name: string, file: string): GoEntity {
     if (!target) return UNKNOWN;
     if (target.kind === "external") return { kind: "external", path: target.path };
     if (target.kind === "missing") return UNDECIDED;
     const declared = this.#packages.findExported(target.package, name, file);
-    return declared ? this.#toEntity(target.package, name, declared, hops) : UNDECIDED;
+    return declared ? this.#toEntity(target.package, name, declared) : UNDECIDED;
   }
 
   #resolveSelection(operandId: GoValueId, name: string): GoEntity {
@@ -299,7 +313,7 @@ export class GoResolver {
     const operand = this.resolve(operandId);
     if (operand.kind === "package") {
       const file = operandValue?.kind === "name" ? operandValue.file : "";
-      return this.#selectExported(operand.target, name, file, 0);
+      return this.#selectExported(operand.target, name, file);
     }
     const type = operand.kind === "type" ? operand.type : this.typeOf(operand);
     return this.#findMember(type, name);

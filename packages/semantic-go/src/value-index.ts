@@ -5,9 +5,12 @@ import {
   type GoMethod,
   type GoProject,
   type GoStructLiteral,
+  type GoValue,
   type GoValueId,
 } from "@0xsarwagya/ontoly-go";
 import type { GoEntity, GoResolver, GoType } from "./resolution";
+
+export type GoParameterValue = Extract<GoValue, { kind: "parameter" }>;
 
 export interface ArgumentUse {
   readonly callIndex: number;
@@ -165,6 +168,14 @@ export class GoValueIndex {
 
 export function findFunctionDeclaration(entity: GoEntity): GoFunction | GoMethod | undefined {
   return entity.kind === "function" || entity.kind === "method" ? entity.declaration : undefined;
+}
+
+/** The parameter a value reads, unless the function also gives it another value. */
+export function findParameter(project: GoProject, valueId: GoValueId): GoParameterValue | undefined {
+  const value = project.flow.values[valueId];
+  const [only, ...others] = value?.kind === "variable" ? value.assigned : [valueId];
+  const source = only === undefined || others.length > 0 ? undefined : project.flow.values[only];
+  return source?.kind === "parameter" ? source : undefined;
 }
 
 export function append<K, V>(lists: Map<K, V[]>, key: K, entry: V): void {

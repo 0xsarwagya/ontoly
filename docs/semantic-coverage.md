@@ -58,7 +58,7 @@ The command writes:
 - Packages
 - Services
 - Controllers
-- Routes
+- Routes: routes with a handler and a controller or module. Go registrations whose whole path is only known at run time make no route; they count as missed and are listed as `file:line`.
 - Dependency Injection
 - Calls: TS/JS, Calls: Python, Calls: Go: resolved call sites out of those whose callee is rooted at `this`/`super` or `self`/`cls`, or is named from a declaration or import in the repository (for Go, a function or method of a package under a `go.mod` module path, or a method of an interface declared in one); calls to built-ins, globals, third-party packages, passed-in callables and constructors are left out, and up to 20 unresolved sites are listed as `file:line callee`. A TypeScript call that stops at a workspace package counts as unresolved when the repository declares its name.
 - Configuration

@@ -85,17 +85,22 @@ var table = []entry{{"/a"}, {"/b"}}
 func build(name string) string { return strings.ToLower(name) }`;
 
   it.each([
-    ["ends in an unknown part", `r.GET("/users/"+os.Getenv("V"), list)`, ["GET:/users/{os.Getenv()}", undefined, "{os.Getenv()}"]],
-    ["has an unknown part in the middle", `r.Group("/files/"+config.Base).GET("/x", list)`, ["GET:/files/{config.Base}/x", undefined, "{config.Base}/x"]],
+    ["ends in an unknown part", `r.GET("/users/"+os.Getenv("V"), list)`, ["GET:/users/", undefined, "{os.Getenv()}"]],
+    ["has an unknown part in the middle", `r.Group("/files/"+config.Base).GET("/x", list)`, ["GET:/x", "/files/{config.Base}", undefined]],
     ["is formatted from known text", `r.GET(fmt.Sprintf("/orders/%s", "open"), list)`, ["GET:/orders/open", undefined, undefined]],
-    ["is formatted from an unknown number", `r.GET(fmt.Sprintf("/orders/%d", limit), list)`, ["GET:/orders/{limit}", undefined, "{limit}"]],
+    ["is formatted from an unknown number", `r.GET(fmt.Sprintf("/orders/%d", limit), list)`, ["GET:/orders/", undefined, "{limit}"]],
     ["is joined from segments", `r.GET(path.Join("/joined", "x"), list)`, ["GET:/joined/x", undefined, undefined]],
-    ["is only an unknown group's", `r.Group(config.Base).GET("", list)`, ["GET:{config.Base}", undefined, "{config.Base}"]],
-    ["is an element of a list", `for _, p := range paths {\nr.GET(p, list)\n}`, ["GET:{paths}", undefined, "{paths}"]],
-    ["is a field in a table", `for _, row := range table {\nr.GET(row.path, list)\n}`, ["GET:{row.path}", undefined, "{row.path}"]],
-    ["is built by a function", `r.Group("/api").GET(build("x"), list)`, ["GET:/api{build()}", undefined, "{build()}"]],
   ])("keep a route whose path %s", (_, route, expected) => {
     expect(describeRoutes(withRoute(route, DECLARATIONS))).toEqual([expected]);
+  });
+
+  it.each([
+    ["an unknown group", `r.Group(config.Base).GET("", list)`],
+    ["an element of a list", `for _, p := range paths {\nr.GET(p, list)\n}`],
+    ["a field in a table", `for _, row := range table {\nr.GET(row.path, list)\n}`],
+    ["the result of a function", `r.Group("/api").GET(build("x"), list)`],
+  ])("make no route of a path that is only %s", (_, route) => {
+    expect(describeRoutes(withRoute(route, DECLARATIONS))).toEqual([]);
   });
 
   it("keep a function's caller for a path that uses its parameter twice", () => {
@@ -155,7 +160,7 @@ describe("Go calls that look like routes", () => {
     ["a wrapper", "type router struct{ engine *gin.Engine }\n\nfunc (r *router) GET(path string, f func()) { r.engine.GET(path, f) }",
       `r := &router{engine: gin.New()}\nr.GET("/users", list)`, ["GET:/users"]],
     ["a wrapper that adds a prefix", `type router struct{ *gin.Engine }\n\nfunc (r *router) GET(path string, f func()) { r.Engine.GET("/api"+path, f) }`,
-      `r := &router{gin.New()}\nr.GET("/users", list)`, ["GET:/api/users"]],
+      `r := &router{gin.New()}\nr.GET("/users", list)`, ["GET:/users"]],
     ["a client", "type client struct{}\n\nfunc (client) POST(path string, body any) {}",
       `gin.New().POST("/users", list)\nvar c client\nc.POST("/users", nil)`, ["POST:/users"]],
     ["a client behind an interface", "type client interface{ POST(path string, body any) }\n\ntype user struct{}",
@@ -172,7 +177,7 @@ describe("Go routes on routers that cannot be traced", () => {
   ])("are kept for %s", (_, declarations, body, unresolvedPrefix) => {
     const source = `${GIN}\n${declarations}\n\nfunc register(id string) {\n${body}\n}\n`;
 
-    expect(describeRoutes(source)).toEqual([["GET:/users/{id}", unresolvedPrefix, "{id}"]]);
+    expect(describeRoutes(source)).toEqual([["GET:/users/", unresolvedPrefix, "{id}"]]);
   });
 });
 

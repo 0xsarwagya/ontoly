@@ -92,6 +92,17 @@ describe("call resolution coverage", () => {
   });
 });
 
+it("counts registrations without a known path as missed routes", () => {
+  const graph = graphFrom({
+    nodes: [node("mod:routes.go", "Module", "routes.go", { language: "go", unresolvedRoutes: [7, 9] })],
+    edges: [],
+  });
+
+  const routes = analyzeSemanticCoverage(graph).metrics.find((metric) => metric.id === "routes");
+
+  expect(routes).toMatchObject({ total: 2, covered: 0, missingEntities: ["routes.go:7", "routes.go:9"] });
+});
+
 function graphFrom(input: {
   readonly nodes: readonly SoftwareGraphNode[];
   readonly edges: readonly SoftwareGraphEdge[];

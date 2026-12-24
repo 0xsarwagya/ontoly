@@ -3,6 +3,7 @@ import {
   createDiagnosticId,
   isTestFile,
   readCallSiteSummary,
+  UNRESOLVED_ROUTES_METADATA_KEY,
   type CallSiteSummary,
   type JsonObject,
   type NodeType,
@@ -381,7 +382,7 @@ function analyzeControllers(_graph: SoftwareGraph, indexes: GraphIndexes): Seman
   });
 }
 
-function analyzeRoutes(_graph: SoftwareGraph, indexes: GraphIndexes): SemanticCoverageMetric {
+function analyzeRoutes(graph: SoftwareGraph, indexes: GraphIndexes): SemanticCoverageMetric {
   const routes = byType(indexes, "Route");
   const withoutHandlers = routes
     .filter((route) => outgoing(indexes, route.id, ["HANDLES"]).length === 0)
@@ -391,6 +392,10 @@ function analyzeRoutes(_graph: SoftwareGraph, indexes: GraphIndexes): SemanticCo
     .filter((route) => incoming(indexes, route.id, ["MOUNTS", "CONTAINS", "EXPOSES"]).length === 0)
     .map((node) => node.id)
     .sort();
+  const unresolved = graph.nodes.flatMap((node) => {
+    const lines = node.metadata?.[UNRESOLVED_ROUTES_METADATA_KEY];
+    return Array.isArray(lines) ? lines.map((line) => `${node.file ?? node.name}:${line}`) : [];
+  }).sort();
   const duplicateRouteKeys = duplicateValues(routes.map(routeKey));
   const diagnostics = [
     ...withoutHandlers.map((id) =>
@@ -407,9 +412,9 @@ function analyzeRoutes(_graph: SoftwareGraph, indexes: GraphIndexes): SemanticCo
   return metric({
     id: "routes",
     label: "Routes",
-    total: routes.length,
+    total: routes.length + unresolved.length,
     covered: Math.max(0, routes.length - unique([...withoutHandlers, ...withoutControllers]).length),
-    missingEntities: unique([...withoutHandlers, ...withoutControllers]),
+    missingEntities: [...unique([...withoutHandlers, ...withoutControllers]), ...unresolved],
     diagnostics,
     recommendations: diagnostics.length > 0
       ? ["Routes should have HANDLES edges and a controller/module mounting edge."]

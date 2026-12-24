@@ -227,6 +227,23 @@ describe("Go calls that depend on the file or the build", () => {
   });
 });
 
+describe("Go code that names a type by itself", () => {
+  it.each([
+    ["an import", `import "time"\n\nvar time time`, "time.Now()"],
+    ["a variable", "var server *server", "server.Run()"],
+    ["two variables", "var a b\n\nvar b a", "a.Run()"],
+    ["a constant", "const mode mode = 1", "mode.String()"],
+    ["a list", "var users []users", "users[0].Save()"],
+    ["a function's result", "var open func() open", "open().Run()"],
+    ["a field", "var db db\n\ntype store struct{ db db }\n\nvar s store", "s.db.Query()"],
+    ["a generic type", "var list list[list]", "list.Run()"],
+  ])("does not stop the build for %s", (_, declarations, call) => {
+    const source = `package main\n\n${declarations}\n\nfunc run() { ${call} }\n`;
+
+    expect(listCalls(generateArtifacts({ "main.go": source }))).toEqual([]);
+  });
+});
+
 describe("Go calls in generated code", () => {
   const BUILDER = "package main\n\ntype builder struct{}\n\nfunc (b *builder) Add() *builder { return b }\n\nfunc wrap(x any) any { return x }\n";
   const DEPTH = 3_000;

@@ -354,6 +354,20 @@ describe("Go call sites", () => {
   });
 
   it.each([
+    ["a map", "it map[string]orm.Record", `it["a"].Save`],
+    ["a list", "it []orm.Record", "it[0].Save"],
+    ["a list in a field", "it struct{ rows []orm.Record }", "it.rows[0].Save"],
+  ])("lists a method called on an element of %s as possible", (_, parameter, callee) => {
+    const artifacts = generateArtifacts({
+      "own/own.go": "package own\n\ntype Own struct{}\n\nfunc (Own) Save() {}\n",
+      "use/use.go": `package use\n\nimport "github.com/x/orm"\n\nfunc use(${parameter}) { ${callee}() }\n`,
+    });
+    const callSites = artifacts.symbols.find((symbol) => symbol.file === "use/use.go" && symbol.kind === "Script")?.metadata?.callSites;
+
+    expect(callSites).toMatchObject({ possible: [{ line: 5, callee }] });
+  });
+
+  it.each([
     ["itself", "var root = root.Child()"],
     ["another that is made from it", "var root = other\nvar other = root"],
   ])("ends for a variable made from %s", (_, declarations) => {

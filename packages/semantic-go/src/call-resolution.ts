@@ -3,8 +3,6 @@ import { findCalledName, type CallResolution } from "@0xsarwagya/ontoly-core";
 import type { GoCall, GoProject } from "@0xsarwagya/ontoly-go";
 import type { GoResolver } from "./resolution";
 
-const INSTANTIATED_CALLEE = /^[\w.]+\[/;
-
 /** Tells which calls reach repository code. One written on an outside package, such as `fmt.Println()`, has no resolution. */
 export function createCallClassifier(
   project: GoProject,
@@ -17,7 +15,7 @@ export function createCallClassifier(
   return (callIndex) => {
     const call = project.calls[callIndex];
     if (!call) return undefined;
-    const isInstantiated = INSTANTIATED_CALLEE.test(call.expression);
+    const isInstantiated = isInstantiatedCall(call);
     switch (resolver.resolveCallee(callIndex).kind) {
       case "function":
       case "method":
@@ -50,11 +48,16 @@ export function createCallClassifier(
     if (!calledName) return undefined;
     const isBareName = call.receiverName === undefined;
     // Methods need a receiver and take no type arguments.
-    const canBeMethod = !isBareName && !INSTANTIATED_CALLEE.test(call.expression);
+    const canBeMethod = !isBareName && !isInstantiatedCall(call);
     const isDeclared = functionNames.has(calledName) || (canBeMethod && methodNames.has(calledName));
     const canReachIt = isBareName ? resolver.hasDotImports(call.file) : !resolver.startsOutside(callIndex);
     return isDeclared && canReachIt ? "possible" : undefined;
   }
+}
+
+/** `store.Load[int](1)`, unlike `stores["a"].Load(1)`. */
+function isInstantiatedCall({ calleeName, expression }: GoCall): boolean {
+  return calleeName !== undefined && expression.startsWith(`${calleeName}[`);
 }
 
 function packageKey(file: string, name: string | undefined): string {

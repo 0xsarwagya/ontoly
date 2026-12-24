@@ -8,11 +8,13 @@ import {
   NOT_ENTERED,
   OutcomeMemo,
   restoreEntries,
+  restoreEntry,
   type EnteringCalls,
   type Outcome,
 } from "./trace-outcomes";
-import { append, findFunctionDeclaration, GoValueIndex } from "./value-index";
-import { GoValueTracer, type GoParameterValue } from "./value-tracer";
+import { findFrameworkOfType, GoRouterWrappers } from "./router-wrappers";
+import { append, findFunctionDeclaration, findParameter, GoValueIndex, type GoParameterValue } from "./value-index";
+import { GoValueTracer } from "./value-tracer";
 
 const PREFIXING_METHODS = new Set(["Group", "Route"]);
 /** Methods that return the router they are called on, or one with the same prefix. */
@@ -39,6 +41,8 @@ export interface GoRouterPrefix extends GoPathText {
 export interface GoRegisteredRoute {
   readonly prefix: GoRouterPrefix;
   readonly path: GoPathText;
+  /** The callers for which the registration has this path. */
+  readonly entered: EnteringCalls;
 }
 
 interface Mount {
@@ -71,6 +75,17 @@ export class GoRouterTracer {
     this.#production ??= new RouterScope(this.#project, this.#resolver, (file) => !isTestFile(file));
     return this.#production.listRoutes(callIndex);
   }
+
+  /** What a value is for these callers: the argument they pass, when it is a parameter. */
+  findPassedValue(valueId: GoValueId, entered: EnteringCalls): GoValueId {
+    const parameter = findParameter(this.#project, valueId);
+    const caller = parameter && entered.get(parameter.owner);
+    if (parameter === undefined || caller === undefined) return valueId;
+    return this.findPassedValue(
+      this.#project.flow.calls[caller]?.arguments[parameter.index] ?? UNKNOWN_VALUE,
+      restoreEntry(entered, parameter.owner, undefined),
+    );
+  }
 }
 
 /** Follows routers through variables, fields, groups, mounts and function calls to the prefixes they serve under. */
@@ -80,6 +95,7 @@ class RouterScope {
   readonly #index: GoValueIndex;
   readonly #tracer: GoValueTracer;
   readonly #paths: GoPathReader;
+  readonly #wrappers: GoRouterWrappers;
   readonly #memo: OutcomeMemo<GoRouterPrefix>;
   /** Mounts by the constructor call that made the mounted router. */
   #mounts: ReadonlyMap<number, readonly Mount[]> = new Map();
@@ -90,6 +106,7 @@ class RouterScope {
     this.#index = new GoValueIndex(project, resolver, includesFile);
     this.#tracer = new GoValueTracer(project, resolver, this.#index);
     this.#paths = new GoPathReader(project, this.#tracer);
+    this.#wrappers = new GoRouterWrappers(project, resolver);
     this.#memo = new OutcomeMemo(this.#tracer.budget);
     this.#mounts = this.#findMounts(includesFile);
     // Prefixes read so far do not count the mounts.
@@ -101,16 +118,34 @@ class RouterScope {
     const path = this.#tracer.findArgument(callIndex, 0);
     if (router === undefined || path === undefined) return [];
 
-    const callee = this.#resolver.resolveCallee(callIndex);
-    // The routes of a wrapper are those its body registers.
-    if (findFunctionDeclaration(callee)) return [];
+    if (this.#wrappers.isBodyOfWrapper(callIndex, path)) return [];
 
     this.#tracer.budget.restart();
+    return this.#listPrefixes(callIndex, router).flatMap(({ entered, found: prefix }) =>
+      this.#paths.read(path, entered, 0).map((outcome) => ({ prefix, path: outcome.found, entered: outcome.entered })));
+  }
+
+  #listPrefixes(callIndex: number, router: GoValueId): RouterOutcomes {
+    const callee = this.#resolver.resolveCallee(callIndex);
+    const method = findFunctionDeclaration(callee);
+    if (method) {
+      const framework = this.#wrappers.findHeldFramework(this.#resolver.typeOf(this.#resolver.resolve(router)));
+      return framework && this.#mayPassHandler(callIndex) ? this.#readWrapper(callIndex, router, method.id, framework) : [];
+    }
     const mayBeRouter = UNTRACED_CALLEES.has(callee.kind) && this.#mayPassHandler(callIndex);
-    return this.#readRouter(router, NOT_ENTERED, 0)
-      .filter(({ found }) => found.framework !== undefined || mayBeRouter)
-      .flatMap(({ entered, found: prefix }) =>
-        this.#paths.read(path, entered, 0).map((outcome) => ({ prefix, path: outcome.found })));
+    return this.#readRouter(router, NOT_ENTERED, 0).filter(({ found }) => found.framework !== undefined || mayBeRouter);
+  }
+
+  // The prefix is that of the one router to which the wrapper passes its path as it is.
+  #readWrapper(callIndex: number, wrapper: GoValueId, methodId: string, framework: GoRouterFramework): RouterOutcomes {
+    const inside = new Map([[methodId, callIndex]]);
+    const prefixes = this.#wrappers.listPassingCalls(methodId)
+      .flatMap((passingCall) => this.#readRouter(this.#tracer.findReceiver(passingCall) ?? UNKNOWN_VALUE, inside, 0))
+      .filter(({ found }) => found.framework !== undefined);
+    const [prefix] = prefixes;
+    return prefix && prefixes.length === 1
+      ? [{ ...prefix, entered: restoreEntry(prefix.entered, methodId, undefined) }]
+      : [{ entered: NOT_ENTERED, found: { ...this.#tracer.nameUnresolved(wrapper), framework } }];
   }
 
   // `client.Post("/users", user)` sends a body where a router takes a function.
@@ -119,7 +154,8 @@ class RouterScope {
     if (handler === undefined || handler === NIL_VALUE) return false;
     const type = this.#resolver.typeOf(this.#resolver.resolve(handler));
     const isBuiltin = type.kind === "external" && type.path === BUILTIN_PATH;
-    return !isBuiltin && type.kind !== "map" && this.#resolver.findStruct(type) === undefined;
+    const isPlainStruct = this.#resolver.findStruct(type) !== undefined && !this.#resolver.hasMethod(type, "ServeHTTP");
+    return !isBuiltin && type.kind !== "map" && !isPlainStruct;
   }
 
   #findMounts(includesFile: (file: string) => boolean): ReadonlyMap<number, readonly Mount[]> {
@@ -311,11 +347,6 @@ class RouterScope {
     const framework = findFrameworkOfType(this.#resolver.typeOf(this.#resolver.resolve(valueId)));
     return [{ entered, found: { ...this.#tracer.nameUnresolved(valueId), framework } }];
   }
-}
-
-function findFrameworkOfType(type: GoType): GoRouterFramework | undefined {
-  const framework = type.kind === "external" ? findRouterFramework(type.path) : undefined;
-  return type.kind === "external" && framework?.routerTypes.has(type.name) ? framework : undefined;
 }
 
 function canHoldRouter(type: GoType): boolean {

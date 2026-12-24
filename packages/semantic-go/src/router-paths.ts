@@ -84,7 +84,7 @@ export function combinePaths(left: GoPathText, right: GoPathText, joinPath: Path
       : { ...left, unresolvedSuffix: writePath(right) };
   }
   // An unknown group serves an empty path at its own.
-  if (left.unresolvedPrefix !== undefined && left.text === "" && right.text === "") return { ...left, ...right };
+  if (left.unresolvedPrefix !== undefined && left.text === "" && right.text === "") return left;
   return keepWholeSegments({ ...right, text: joinPath(left.text, right.text), unresolvedPrefix: left.unresolvedPrefix });
 }
 
@@ -96,10 +96,18 @@ function extendSuffix(left: GoPathText, suffix: string, right: GoPathText, joinP
     : { ...left, text: joined.slice(0, suffixStart), unresolvedSuffix: joined.slice(suffixStart) };
 }
 
-/** Without text of its own, a path is unknown from its start: `{config.RootPath}`. */
-export function nameUnknownPath(path: GoPathText): GoPathText {
-  const hasText = path.text !== "" && path.text !== "/";
-  return hasText || path.unresolvedPrefix === undefined ? path : { text: "", unresolvedSuffix: writePath(path) };
+/** The path of a route: the known text that ends it, unless its group's prefix is known and its own end is not. */
+export function joinRoutePath(prefix: GoPathText, path: GoPathText, joinPath: PathJoiner): GoPathText {
+  const isEndKnown = prefix.unresolvedSuffix === undefined && path.unresolvedPrefix === undefined;
+  if (isEndKnown || path.text === "" && isKnownPath(path)) return combinePaths(prefix, path, joinPath);
+  const text = path.text === "" ? "" : joinPath("", path.text);
+  return { ...path, text, unresolvedPrefix: `${writePath(prefix)}${path.unresolvedPrefix ?? ""}` };
+}
+
+/** Whether the source tells nothing of a route's whole path. The `/` of an unknown group is known to be its root. */
+export function isUnknownRoute(wholePath: GoPathText, path: GoPathText): boolean {
+  const isGroupRoot = isKnownPath(path) && path.text === "/";
+  return !isKnownPath(wholePath) && ["", "/"].includes(wholePath.text) && !isGroupRoot;
 }
 
 /** The whole path, with the parts that are only known at run time in braces. */
