@@ -10,6 +10,7 @@ import type { PythonBinding, PythonDecorator, PythonProject } from "@0xsarwagya/
 import type { RouteDeclaredFact, SemanticFact } from "@0xsarwagya/ontoly-semantic";
 import { FastApiRouters, type RouterPrefix } from "./fastapi-routers";
 import type { PythonFrameworkAnalyzer } from "./index";
+import { readStringList } from "./resolution";
 import { analyzeTypes, type PythonTypeInference } from "./type-inference";
 
 const ANALYZER_ID = "@0xsarwagya/ontoly-semantic-python:fastapi";
@@ -197,8 +198,8 @@ function readMethods(decorator: PythonDecorator, verb: string): readonly string[
   if (verb !== MULTI_METHOD_DECORATOR) return [verb.toUpperCase()];
   const methods = decorator.arguments.find((argument) => /^methods\s*=/.test(argument));
   if (!methods) return [DEFAULT_METHOD];
-  const names = /^methods\s*=\s*[[({]((?:\s*["'][A-Za-z]+["']\s*,?)+)\s*[\])}]$/.exec(methods)?.[1];
-  return names?.match(/[A-Za-z]+/g)?.map((name) => name.toUpperCase());
+  const names = readStringList(methods.slice(methods.indexOf("=") + 1));
+  return names?.map((name) => name.toUpperCase());
 }
 
 function declareDependencies(project: PythonProject): readonly SemanticFact[] {

@@ -204,6 +204,17 @@ def health(): pass
       .toEqual({ declared: 1, missing: [{ line: 5, declaration: "@app.get" }] });
   });
 
+  it("gives a route with computed methods no node", () => {
+    expect(routesOf({
+      "app.py": `
+from fastapi import FastAPI
+app = FastAPI()
+@app.api_route("/ping", methods=["GET", *EXTRA_METHODS])
+def ping(): pass
+`,
+    })).toEqual([]);
+  });
+
   it("does not take a mock patch for a route", () => {
     expect(routesOf({
       "test_app.py": `

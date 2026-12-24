@@ -228,15 +228,24 @@ function mergeAncestors(sequences: readonly (readonly Ancestor[])[]): readonly A
   return merged;
 }
 
+/** The words in a literal list, tuple or set of strings; undefined for any other expression. */
+export function readStringList(expression: string): readonly string[] | undefined {
+  const text = expression.trim();
+  if (!["[]", "()", "{}"].includes(`${text.at(0)}${text.at(-1)}`)) return undefined;
+  const elements = text.slice(1, -1).split(",").map((element) => element.trim());
+  if (elements.at(-1) === "") elements.pop();
+  const words = elements.map((element) => /^(["'])(\w+)\1$/.exec(element)?.[2]);
+  return words.every((word) => word !== undefined) ? words : undefined;
+}
+
 // Names in a literal `__all__`; a computed one exports nothing that is certain.
 function readExportedNames(project: PythonProject): ReadonlyMap<string, ReadonlySet<string>> {
   const exportedNames = new Map<string, ReadonlySet<string>>();
   for (const assignment of project.assignments) {
     if (assignment.target !== "__all__") continue;
     const { valueExpression = "" } = assignment;
-    const isLiteral = /^[[(]\s*(?:(["'])\w+\1\s*,?\s*)*[\])]$/.test(valueExpression);
     const isReassigned = exportedNames.has(assignment.file);
-    const names = isLiteral && !isReassigned ? valueExpression.match(/\w+/g) ?? [] : [];
+    const names = isReassigned ? [] : readStringList(valueExpression) ?? [];
     exportedNames.set(assignment.file, new Set(names));
   }
   return exportedNames;
