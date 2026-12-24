@@ -374,6 +374,7 @@ function nodeSpan(file: string, node: SyntaxNode): SourceSpan {
 
 // Statements whose bodies still run at module level, e.g. `if TYPE_CHECKING:` or `try: import ujson`.
 const MODULE_LEVEL_BLOCK_TYPES = new Set([
+  "module",
   "block",
   "if_statement",
   "elif_clause",
@@ -390,8 +391,7 @@ const MODULE_LEVEL_BLOCK_TYPES = new Set([
 
 function walkModule(ctx: FileContext, moduleNode: SyntaxNode, ownerId: string): void {
   walkSyntax(moduleNode, ownerId, (node) => {
-    const isBlock = node === moduleNode || MODULE_LEVEL_BLOCK_TYPES.has(node.type);
-    if (isBlock) return ownerId;
+    if (MODULE_LEVEL_BLOCK_TYPES.has(node.type)) return ownerId;
     processTopLevelNode(ctx, node, ownerId);
     return undefined;
   });
@@ -861,9 +861,8 @@ function processAssignment(ctx: FileContext, node: SyntaxNode, ownerId: string):
   const typeNode = node.namedChildren.find(c => c.type === "type");
   const annotation = typeNode?.namedChild(0)?.text;
 
-  const valueChildren = node.namedChildren.filter(c => c.type !== "type" && c !== targetNode);
-  const valueNode = valueChildren[0];
-  const valueExpression = valueNode?.text;
+  // Never compare syntax nodes with `===`: the parser may return a new object for the same node.
+  const valueExpression = node.childForFieldName("right")?.text;
 
   const assignId = createNodeId({
     type: "Configuration",
@@ -1042,13 +1041,10 @@ function extractParameters(funcNode: SyntaxNode): PythonParameter[] {
       case "typed_default_parameter": {
         const nameNode = param.namedChildren.find(c => c.type === "identifier");
         const typeNode = param.namedChildren.find(c => c.type === "type");
-        const children = param.namedChildren;
-        const valueNode = children[children.length - 1];
-        const isValueNode = valueNode && valueNode !== nameNode && valueNode !== typeNode;
         result.push({
           name: nameNode?.text ?? param.text,
           annotation: typeNode?.namedChild(0)?.text,
-          defaultValue: isValueNode ? valueNode.text : undefined,
+          defaultValue: param.childForFieldName("value")?.text,
           kind: "positional",
         });
         break;

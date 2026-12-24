@@ -394,6 +394,11 @@ def items(): pass
       "web.py": "from litestar import get\n",
       "app.py": `from web import get\n${BARE_ROUTE}`,
     }],
+    ["a verb assigned from an imported name", { "app.py": `from litestar import get as _get\nget = _get\n${BARE_ROUTE}` }],
+    ["a verb re-exported by assignment", {
+      "web.py": "from litestar import get as _get\nget = _get\n",
+      "app.py": `from web import get\n${BARE_ROUTE}`,
+    }],
     ["a verb from a wildcard import", { "app.py": `from litestar import *\n${BARE_ROUTE}` }],
     ["a verb from a re-exported wildcard import", {
       "web.py": "from litestar import *\n",
@@ -401,6 +406,10 @@ def items(): pass
     }],
   ])("reads a bare decorator that is %s", (_name, sources) => {
     expect(routesOf(sources)).toEqual(["GET:/users"]);
+  });
+
+  it("reads the method from the framework's name, not from the local one", () => {
+    expect(routesOf({ "app.py": `from litestar import post as get\n${BARE_ROUTE}` })).toEqual(["POST:/users"]);
   });
 
   it("joins the router's prefix to a bare verb of the router", () => {

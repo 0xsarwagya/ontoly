@@ -10,11 +10,18 @@ export const MULTI_METHOD_DECORATOR = "api_route";
 const BARE_VERB_FRAMEWORKS = new Set(["litestar", "starlite", "blacksheep", "esmerald", "ravyn"]);
 const WILDCARD_IMPORT = "*";
 const MAX_FOLLOWED_IMPORTS = 1_000;
+const MAX_ASSIGNMENT_DEPTH = 8;
 
 /** The route decorator a plain name stands for; not certain when something else could supply the name. */
 export interface BareVerb {
   readonly verb: string;
   readonly router: readonly PythonBinding[];
+  readonly isCertain: boolean;
+}
+
+/** What a framework calls an imported name; not certain when another import could supply it. */
+interface FrameworkName {
+  readonly name: string;
   readonly isCertain: boolean;
 }
 
@@ -27,7 +34,7 @@ export class BareVerbResolver {
   private readonly types: PythonTypeInference;
   private readonly names: PythonNameResolver;
   private readonly imports: ReadonlyMap<string, readonly PythonImport[]>;
-  private readonly frameworkNames = new Map<string, boolean | undefined>();
+  private readonly frameworkNames = new Map<string, FrameworkName | undefined>();
 
   constructor(project: PythonProject, private readonly routers: FastApiRouters) {
     const { types, names } = analyzeTypes(project);
@@ -43,26 +50,31 @@ export class BareVerbResolver {
   }
 
   resolve(name: string, scope: PythonScope): BareVerb | undefined {
-    if (!isRouteVerb(name)) return undefined;
-    const bindings = this.types.resolveVariable({ root: name, path: [] }, scope);
-    if (bindings.length > 0) return this.readAssignedVerb(bindings);
-    const isCertain = this.comesFromFramework(scope.file, name);
-    return isCertain === undefined ? undefined : { verb: name, router: [], isCertain };
+    return isRouteVerb(name) ? this.resolveName(name, scope, 0) : undefined;
   }
 
-  // `get = app.get` or `get = app.router.get`.
-  private readAssignedVerb(bindings: readonly PythonBinding[]): BareVerb | undefined {
-    const verbs = bindings.flatMap((binding) => this.readMemberVerb(binding) ?? []);
+  private resolveName(name: string, scope: PythonScope, depth: number): BareVerb | undefined {
+    if (depth > MAX_ASSIGNMENT_DEPTH) return undefined;
+    const bindings = this.types.resolveVariable({ root: name, path: [] }, scope);
+    if (bindings.length > 0) return this.readAssignedVerb(bindings, depth);
+    const origin = this.findFrameworkName(scope.file, name);
+    return origin && isRouteVerb(origin.name) ? { verb: origin.name, router: [], isCertain: origin.isCertain } : undefined;
+  }
+
+  // `get = app.get`, `get = app.router.get` or `get = _get`.
+  private readAssignedVerb(bindings: readonly PythonBinding[], depth: number): BareVerb | undefined {
+    const verbs = bindings.flatMap((binding) => this.readBoundVerb(binding, depth) ?? []);
     const [first] = verbs;
     return first && { ...first, isCertain: first.isCertain && bindings.length === 1 };
   }
 
-  private readMemberVerb(binding: PythonBinding): BareVerb | undefined {
+  private readBoundVerb(binding: PythonBinding, depth: number): BareVerb | undefined {
     const [value, ...others] = binding.value ?? [];
     if (typeof value !== "object" || others.length > 0 || binding.isParameter) return undefined;
-    const verb = value.path.at(-1);
-    if (verb === undefined || !isRouteVerb(verb)) return undefined;
     const scope = this.types.scopeOf(binding);
+    const verb = value.path.at(-1);
+    if (verb === undefined) return this.resolveName(value.root, scope, depth + 1);
+    if (!isRouteVerb(verb)) return undefined;
     const router = this.types.resolveVariable({ root: value.root, path: value.path.slice(0, -1) }, scope);
     return { verb, router, isCertain: this.routers.isRouter(router) || this.isFrameworkObject(value, scope) };
   }
@@ -74,18 +86,19 @@ export class BareVerbResolver {
     const [binding, ...others] = bindings;
     const constructor = readCallee(binding?.value);
     if (!binding || !constructor || others.length > 0) return false;
-    return this.comesFromFramework(this.types.scopeOf(binding).file, constructor.root) === true;
+    return this.findFrameworkName(this.types.scopeOf(binding).file, constructor.root)?.isCertain ?? false;
   }
 
-  /** False when only some of the imports that may supply the name lead to a framework, undefined when none does. */
-  private comesFromFramework(file: string, name: string): boolean | undefined {
+  /** Undefined when no import that may supply the name leads to a framework. */
+  private findFrameworkName(file: string, name: string): FrameworkName | undefined {
     const key = locationKey(file, name);
     if (!this.frameworkNames.has(key)) this.frameworkNames.set(key, this.followImports(file, name));
     return this.frameworkNames.get(key);
   }
 
-  private followImports(file: string, name: string): boolean | undefined {
-    const origins = new Set<boolean>();
+  private followImports(file: string, name: string): FrameworkName | undefined {
+    // Undefined stands for an origin outside the frameworks.
+    const origins = new Set<string | undefined>();
     const visited = new Set<string>();
     const pending: Location[] = [{ file, name }];
     for (let next = pending.pop(); next && visited.size < MAX_FOLLOWED_IMPORTS; next = pending.pop()) {
@@ -95,15 +108,16 @@ export class BareVerbResolver {
       const imports = this.importsOf(next.file, next.name);
       const isWildcardOnly = !imports.some((item) => bindsName(item, next.name));
       // The file's own definition may replace what a wildcard import supplies.
-      if (isWildcardOnly && this.names.locate(next.file, next.name)?.file === next.file) origins.add(false);
+      if (isWildcardOnly && this.names.locate(next.file, next.name)?.file === next.file) origins.add(undefined);
       for (const item of imports) {
         const isFramework = !item.relative && BARE_VERB_FRAMEWORKS.has(item.module.replace(/\..*/, ""));
         const source = isFramework ? undefined : this.names.importedLocation(item, next.name);
         if (source) pending.push(source);
-        else origins.add(isFramework);
+        else origins.add(isFramework ? importedName(item, next.name) : undefined);
       }
     }
-    return origins.has(true) ? !origins.has(false) : undefined;
+    const [frameworkName] = [...origins].filter((origin) => origin !== undefined);
+    return frameworkName === undefined ? undefined : { name: frameworkName, isCertain: origins.size === 1 };
   }
 
   // The imports that bind the name, or else the wildcard imports that may supply it.
@@ -112,6 +126,11 @@ export class BareVerbResolver {
     const named = imports.filter((item) => bindsName(item, name));
     return named.length > 0 ? named : imports.filter((item) => item.names.some((imported) => imported.name === WILDCARD_IMPORT));
   }
+}
+
+// `get` in `from litestar import get as _get`; a wildcard import keeps the name.
+function importedName(item: PythonImport, localName: string): string {
+  return item.names.find((imported) => imported.alias === localName)?.name ?? localName;
 }
 
 function bindsName(item: PythonImport, name: string | undefined): boolean {
