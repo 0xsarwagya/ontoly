@@ -1723,7 +1723,7 @@ async function enhancerCommand(cli: ParsedCli): Promise<void> {
     case "run": {
       const target = cli.positional[1] ?? "all";
       const root = enhancerRootFromCli(cli, 2);
-      const graph = await loadPersistedGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const selected = selectEnhancersForRun(enhancers, target);
       const outputDir = flagString(cli, "output", ".ontoly");
       const cache = await createFileEnhancerCache(resolve(root), outputDir);
@@ -1780,7 +1780,7 @@ async function semanticsCommand(cli: ParsedCli): Promise<void> {
 
   switch (action) {
     case "build": {
-      const graph = await loadPersistedGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const semanticIndex = await loadSemanticIndexForGraph(cli, graph);
       const cache = await createFileEnhancerCache(resolve(root), outputDir);
       const context = createDefaultEnhancerContext({
@@ -1844,7 +1844,7 @@ async function semanticsCommand(cli: ParsedCli): Promise<void> {
         return;
       }
 
-      const graph = await loadPersistedGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const semanticIndex = await loadSemanticIndexForGraph(cli, graph);
       const intelligence = createIntelligence(graph, { semanticIndex, semantics: artifact });
       const context = {
@@ -1858,7 +1858,7 @@ async function semanticsCommand(cli: ParsedCli): Promise<void> {
     }
 
     case "validate": {
-      const graph = await loadPersistedGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const artifact = await loadSemanticsArtifactForCli(root, outputDir);
       const issues = validateSemanticsArtifact(artifact, graph);
       const status = issues.some((issue) => issue.severity === "error") ? "FAIL" : "PASS";
@@ -1908,7 +1908,7 @@ async function historyCommand(cli: ParsedCli): Promise<void> {
 
   switch (action) {
     case "build": {
-      const graph = await loadPersistedGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const semanticIndex = await loadSemanticIndexForGraph(cli, graph);
       const cache = await createFileEnhancerCache(resolve(root), outputDir);
       const context = createDefaultEnhancerContext({
@@ -1969,7 +1969,7 @@ async function historyCommand(cli: ParsedCli): Promise<void> {
     }
 
     case "validate": {
-      const graph = await loadPersistedGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const artifact = await loadHistoryArtifactForCli(root, outputDir);
       const issues = validateHistoryArtifact(artifact, graph);
       const status = issues.some((issue) => issue.severity === "error") ? "FAIL" : "PASS";
@@ -2000,7 +2000,7 @@ async function historyCommand(cli: ParsedCli): Promise<void> {
     }
 
     default: {
-      const graph = await loadPersistedGraph({ ...cli, positional: [root] });
+      const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
       const semanticIndex = await loadSemanticIndexForGraph(cli, graph);
       const artifact = await loadOrCreateHistoryArtifactForCli(root, outputDir, graph);
       const intelligence = createIntelligence(graph, { semanticIndex, history: artifact });
@@ -2466,7 +2466,11 @@ async function loadPersistedGraph(
   }
 
   try {
-    return await loadGraph({ root, directory });
+    const graph: unknown = await loadGraph({ root, directory });
+    if (!isSoftwareGraph(graph)) {
+      throw new Error("The file does not hold a Software Graph.");
+    }
+    return graph;
   } catch (error) {
     throw new OntolyCliError({
       code: "ONTOLY2003",
@@ -2478,11 +2482,22 @@ async function loadPersistedGraph(
   }
 }
 
+function isSoftwareGraph(value: unknown): value is SoftwareGraph {
+  return isJsonObject(value) && isJsonObject(value.repository) && Array.isArray(value.nodes) && Array.isArray(value.edges);
+}
+
 function buildCommandFor(cli: ParsedCli, root: string): string {
   const output = flagString(cli, "output", "");
   const isReadFromOutput = output !== "" && !ARTIFACT_WRITING_COMMANDS.has(cli.command);
   const target = resolve(root) === process.cwd() ? "." : root;
-  return `ontoly build ${target}${isReadFromOutput ? ` --output ${output}` : ""}`;
+  return `ontoly build ${quoteForShell(target)}${isReadFromOutput ? ` --output ${quoteForShell(output)}` : ""}`;
+}
+
+function quoteForShell(argument: string): string {
+  if (/^[\w@%+=:,./-]+$/.test(argument)) {
+    return argument;
+  }
+  return process.platform === "win32" ? `"${argument}"` : `'${argument.replaceAll("'", "'\\''")}'`;
 }
 
 /** For `ontoly mcp` only, which is documented to build a graph at start when none was saved. */
@@ -3738,7 +3753,8 @@ async function maybeLoadGraphForEnhancerValidation(cli: ParsedCli): Promise<Soft
     return undefined;
   }
   const root = enhancerRootFromCli(cli, 1);
-  return loadPersistedGraph({ ...cli, positional: [root] });
+  const { graph } = await loadGraphForReading({ ...cli, positional: [root] });
+  return graph;
 }
 
 async function loadSemanticIndexForGraph(cli: ParsedCli, graph: SoftwareGraph): Promise<SemanticIndex> {

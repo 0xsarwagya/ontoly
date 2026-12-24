@@ -50,6 +50,10 @@ function runCli(cwd: string, args: readonly string[], input = ""): SpawnSyncRetu
   return spawnSync(process.execPath, [cli, ...args], { cwd, input, encoding: "utf8" });
 }
 
+function nameCommand(args: readonly string[]): { readonly name: string; readonly args: readonly string[] } {
+  return { name: args.join(" "), args };
+}
+
 // Needs a build, which CI runs before the tests.
 describe.skipIf(!existsSync(cli))("read commands without a graph", () => {
   let repository = "";
@@ -58,8 +62,8 @@ describe.skipIf(!existsSync(cli))("read commands without a graph", () => {
     repository = createRepository({ "index.ts": "export function helper(): string {\n  return \"ok\";\n}\n" });
   });
 
-  it.each(GRAPH_COMMANDS)("fails instead of building one: ontoly %s %s", (...args) => {
-    const result = runCli(repository, [...args.filter(Boolean), "--json"]);
+  it.each(GRAPH_COMMANDS.map(nameCommand))("fails instead of building one: ontoly $name", ({ args }) => {
+    const result = runCli(repository, [...args, "--json"]);
 
     expect([result.status, JSON.parse(result.stdout)]).toMatchObject([
       1,
@@ -75,12 +79,16 @@ describe.skipIf(!existsSync(cli))("read commands without a graph", () => {
     expect(runCli(repository, ["query", "callers", "helper", "--output", "graphs"]).stderr).toContain("ontoly build . --output graphs");
   });
 
+  it("quotes a path with spaces in the command to run", () => {
+    expect(runCli(repository, ["stats", "--output", "my graphs"]).stderr).toMatch(/ontoly build \. --output (['"])my graphs\1 first/);
+  });
+
   it("leaves nothing behind", () => {
     expect(["ontoly-output", ".ontoly", "exported.json"].filter((path) => existsSync(join(repository, path)))).toEqual([]);
   });
 
-  it("says that a graph it cannot read needs a new build", () => {
-    const corrupt = createRepository({ "SoftwareGraph.json": "{" });
+  it.each(["{", "{}", "[]", "null"])("says that a graph file holding %s needs a new build", (contents) => {
+    const corrupt = createRepository({ "SoftwareGraph.json": contents });
 
     expect(JSON.parse(runCli(corrupt, ["stats", "--output", ".", "--json"]).stdout).error.code).toBe("ONTOLY2003");
   });
@@ -107,10 +115,10 @@ describe.skipIf(!existsSync(cli))("read commands on an ambiguous name", () => {
 
   it.each([
     ["query", "callers", "create"],
-    ["inspect", "create", ""],
-    ["trace", "create", ""],
-  ])("lists ten candidates and the total: ontoly %s %s %s", (...args) => {
-    const { error } = JSON.parse(runCli(repository, [...args.filter(Boolean), "--json"]).stdout);
+    ["inspect", "create"],
+    ["trace", "create"],
+  ].map(nameCommand))("lists ten candidates and the total: ontoly $name", ({ args }) => {
+    const { error } = JSON.parse(runCli(repository, [...args, "--json"]).stdout);
 
     expect([error.code, error.candidateCount, error.candidates.length]).toEqual(["ONTOLY1003", SHARED_NAME_COUNT, 10]);
   });
@@ -139,4 +147,22 @@ describe.skipIf(!existsSync(cli))("read commands on an ambiguous name", () => {
     // An MCP target also matches the export statement of each function.
     expect([error.expectedSchema.candidates.length, error.expectedSchema.candidateCount]).toEqual([10, SHARED_NAME_COUNT * 2]);
   });
+});
+
+describe.skipIf(!existsSync(cli))("commands that write their own artifacts", () => {
+  let repository = "";
+
+  beforeAll(() => {
+    repository = createRepository({ "index.ts": "export const first = 1;\n" });
+    runCli(repository, ["build", ".", "--no-html"]);
+    writeFileSync(join(repository, "index.ts"), "export const second = 2;\n");
+  }, TIMEOUT_MS);
+
+  it.each([
+    ["semantics", "build"],
+    ["history", "build"],
+    ["enhancer", "run"],
+  ].map(nameCommand))("warn about a stale graph: ontoly $name", ({ args }) => {
+    expect(runCli(repository, [...args, "--output", "artifacts"]).stderr).toMatch(/stale/i);
+  }, TIMEOUT_MS);
 });
