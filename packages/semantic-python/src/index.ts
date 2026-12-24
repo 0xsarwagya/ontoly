@@ -126,11 +126,14 @@ function addPythonRoutes(
   const fileIds = new Map(project.files.map((file) => [file.file, file.id] as const));
   const routeFacts = facts.filter((fact): fact is RouteDeclaredFact => fact.kind === "RouteDeclared");
 
+  // Another declaration may give the same method and path with certainty.
+  const certainRouteIds = new Set(routeFacts.filter((fact) => !fact.metadata?.isPathPartial).map((fact) => fact.routeId));
+
   for (const fact of routeFacts) {
     const moduleId = fileIds.get(fact.file);
     if (moduleId) {
       addRouteFact(fact, { moduleId, language: "python", provenance: provenance() }, symbols, relationships);
-      markPartialPath(fact, symbols);
+      if (!certainRouteIds.has(fact.routeId)) markPartialPath(fact, symbols);
     }
   }
 }
@@ -138,7 +141,7 @@ function addPythonRoutes(
 // The router's full prefix is not certain from source, so the path may lack its beginning.
 function markPartialPath(fact: RouteDeclaredFact, symbols: Map<string, CompilerSymbol>): void {
   const route = symbols.get(fact.routeId);
-  if (route && fact.metadata?.isPathPartial === true) {
+  if (route) {
     symbols.set(fact.routeId, { ...route, metadata: { ...route.metadata, isPathPartial: true } });
   }
 }

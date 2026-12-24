@@ -17,12 +17,15 @@ export interface PythonReference {
 /** Literal text and references joined in order: `f"{base}/tags"` is a reference to `base` and `"/tags"`. */
 export type PythonExpression = readonly (string | PythonReference)[];
 
-/** Where names bind: a module (its script id) or one function body. */
+/** Where names bind: a module (its script id), a function body or a class body. */
 export interface PythonScope {
   readonly id: string;
   readonly ownerId: string;
   readonly file: string;
+  // The function or module around it; a class body is never the parent, because functions do not see its names.
   readonly parentId?: string | undefined;
+  // For a method, the class body that its annotations are evaluated in.
+  readonly classScopeId?: string | undefined;
 }
 
 /** One way a scope binds a name; annotation and value are both unset when the bound value is unknown. */
@@ -33,6 +36,12 @@ export interface PythonBinding {
   readonly value?: PythonExpression | undefined;
   // The arguments of the outermost call, when the value is one.
   readonly callArguments?: readonly PythonCallArgument[] | undefined;
+}
+
+/** An assignment to an attribute or item of a name, such as `router.prefix = value` or `options["prefix"] = value`. */
+export interface PythonMutation {
+  readonly scopeId: string;
+  readonly target: PythonReference;
 }
 
 export interface PythonCallArgument {
@@ -46,13 +55,35 @@ export interface ScopeContext {
   readonly moduleId: string;
   readonly scopes: PythonScope[];
   readonly bindings: PythonBinding[];
+  readonly mutations: PythonMutation[];
   readonly globalNames: Set<string>;
 }
 
+// Longer chains and concatenations count as unknown, which keeps generated code from slowing a build.
+const MAX_REFERENCE_STEPS = 64;
+const MAX_EXPRESSION_PARTS = 64;
+const MAX_CHAINED_TARGETS = 64;
+
 const IMPLICIT_RECEIVERS = new Set(["self", "cls"]);
 
-export function functionScopeId(file: string, functionNode: SyntaxNode): string {
-  return `${file}#${functionNode.startPosition.row + 1}:${functionNode.startPosition.column}`;
+/** Visits a tree in source order without recursion; `visit` returns the children's state, or undefined to skip them. */
+export function walkSyntax<State>(
+  root: SyntaxNode,
+  rootState: State,
+  visit: (node: SyntaxNode, state: State) => State | undefined,
+): void {
+  const pending = [{ node: root, state: rootState }];
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const state = visit(next.node, next.state);
+    if (state === undefined) continue;
+    for (const node of [...next.node.namedChildren].reverse()) {
+      pending.push({ node, state });
+    }
+  }
+}
+
+export function scopeIdOf(file: string, definition: SyntaxNode): string {
+  return `${file}#${definition.startPosition.row + 1}:${definition.startPosition.column}`;
 }
 
 export function openFunctionScope(
@@ -85,8 +116,10 @@ export function recordBindings(ctx: ScopeContext, node: SyntaxNode, scope: Pytho
       break;
     case "as_pattern_target":
     case "case_pattern":
-    case "nonlocal_statement":
       bindUnknownNames(ctx, scope, node);
+      break;
+    case "nonlocal_statement":
+      recordNonlocals(ctx, node, scope);
       break;
     case "global_statement":
       recordGlobals(ctx, node, scope);
@@ -98,13 +131,12 @@ export function recordBindings(ctx: ScopeContext, node: SyntaxNode, scope: Pytho
   }
 }
 
-/** Records the names bound at module level, including those in `if`, `try`, `with` and loop blocks. */
-export function recordModuleBindings(ctx: ScopeContext, node: SyntaxNode, scope: PythonScope): void {
-  recordBindings(ctx, node, scope);
-  if (node.type === "function_definition" || node.type === "class_definition") return;
-  for (const child of node.namedChildren) {
-    recordModuleBindings(ctx, child, scope);
-  }
+/** Records the names a module or class body binds, including those in `if`, `try`, `with` and loop blocks. */
+export function recordBlockBindings(ctx: ScopeContext, block: SyntaxNode, scope: PythonScope): void {
+  walkSyntax(block, scope, (node) => {
+    recordBindings(ctx, node, scope);
+    return node.type === "function_definition" || node.type === "class_definition" ? undefined : scope;
+  });
 }
 
 /** A name declared `global` in a function is the module's name there, not a local one. */
@@ -119,6 +151,14 @@ function recordGlobals(ctx: ScopeContext, node: SyntaxNode, scope: PythonScope):
   }
 }
 
+// The declaration does not say which enclosing function owns the name, so it is unknown in all of them.
+function recordNonlocals(ctx: ScopeContext, node: SyntaxNode, scope: PythonScope): void {
+  const scopesById = new Map(ctx.scopes.map((item) => [item.id, item]));
+  for (let current: PythonScope | undefined = scope; current?.parentId; current = scopesById.get(current.parentId)) {
+    bindUnknownNames(ctx, current, node);
+  }
+}
+
 function scopedName(scopeId: string, name: string): string {
   return `${scopeId}\0${name}`;
 }
@@ -128,15 +168,19 @@ function recordAssignment(ctx: ScopeContext, node: SyntaxNode, scope: PythonScop
   const annotation = node.childForFieldName("type")?.text;
   if (target?.type === "identifier") {
     bindName(ctx, scope, target, assignedValue(node), annotation);
-  } else if (target && target.type !== "attribute" && target.type !== "subscript") {
+  } else {
     bindUnknownNames(ctx, scope, target);
   }
 }
 
 /** The value of an assignment, also through a chain such as `first = second = value`. */
 export function assignedValue(assignment: SyntaxNode): SyntaxNode | null {
-  const value = assignment.childForFieldName("right");
-  return value?.type === "assignment" ? assignedValue(value) : value;
+  let value = assignment.childForFieldName("right");
+  for (let count = 1; value?.type === "assignment"; count++) {
+    if (count >= MAX_CHAINED_TARGETS) return null;
+    value = value.childForFieldName("right");
+  }
+  return value;
 }
 
 function bindName(
@@ -157,11 +201,20 @@ function bindName(
 }
 
 function bindUnknownNames(ctx: ScopeContext, scope: PythonScope, target: SyntaxNode | null): void {
-  if (!target || target.type === "attribute" || target.type === "subscript") return;
-  if (target.type === "identifier") ctx.bindings.push({ scopeId: scope.id, name: target.text });
-  for (const child of target.namedChildren) {
-    bindUnknownNames(ctx, scope, child);
-  }
+  if (!target) return;
+  walkSyntax(target, scope, (node) => {
+    if (node.type === "attribute" || node.type === "subscript") {
+      recordMutation(ctx, scope, node);
+      return undefined;
+    }
+    if (node.type === "identifier") ctx.bindings.push({ scopeId: scope.id, name: node.text });
+    return scope;
+  });
+}
+
+function recordMutation(ctx: ScopeContext, scope: PythonScope, node: SyntaxNode): void {
+  const target = readReference(node);
+  if (target) ctx.mutations.push({ scopeId: scope.id, target });
 }
 
 export function readArguments(call: SyntaxNode): readonly PythonCallArgument[] {
@@ -181,36 +234,40 @@ export function readArguments(call: SyntaxNode): readonly PythonCallArgument[] {
 }
 
 /** Undefined when the expression is anything but text, a reference, or a concatenation of both. */
-export function readExpression(node: SyntaxNode): PythonExpression | undefined {
-  switch (node.type) {
-    case "string":
-      return readString(node);
-    case "concatenated_string":
-      return joinExpressions(node.namedChildren);
-    case "binary_operator": {
-      const operands = [node.childForFieldName("left"), node.childForFieldName("right")];
-      const isConcatenation = node.childForFieldName("operator")?.text === "+";
-      return isConcatenation ? joinExpressions(operands.filter((operand) => operand !== null)) : undefined;
+export function readExpression(root: SyntaxNode): PythonExpression | undefined {
+  const parts: (string | PythonReference)[] = [];
+  const pending = [root];
+  for (let node = pending.pop(); node; node = pending.pop()) {
+    const operands = joinedOperands(node);
+    if (operands) {
+      for (const operand of [...operands].reverse()) pending.push(operand);
+      continue;
     }
-    case "parenthesized_expression":
-      return readOnlyChild(node, readExpression);
-    default: {
-      const reference = readReference(node);
-      return reference && [reference];
-    }
+    const read = node.type === "string" ? readString(node) : readReferencePart(node);
+    if (!read || parts.length + read.length > MAX_EXPRESSION_PARTS) return undefined;
+    parts.push(...read);
   }
+  return parts.length > 0 ? parts : undefined;
 }
 
-function readOnlyChild<Result>(
-  { namedChildren: [child, ...others] }: SyntaxNode,
-  read: (node: SyntaxNode) => Result | undefined,
-): Result | undefined {
-  return child && others.length === 0 ? read(child) : undefined;
+// `(text)`, `"a" "b"` and `first + second` read as their operands in order.
+function joinedOperands(node: SyntaxNode): readonly SyntaxNode[] | undefined {
+  if (node.type === "binary_operator") {
+    const operands = [node.childForFieldName("left"), node.childForFieldName("right")];
+    const isConcatenation = node.childForFieldName("operator")?.text === "+";
+    return isConcatenation ? operands.filter((operand) => operand !== null) : undefined;
+  }
+  if (node.type !== "parenthesized_expression" && node.type !== "concatenated_string") return undefined;
+  return withoutComments(node);
 }
 
-function joinExpressions(nodes: readonly SyntaxNode[]): PythonExpression | undefined {
-  const expressions = nodes.map(readExpression);
-  return expressions.every((expression) => expression !== undefined) ? expressions.flat() : undefined;
+function withoutComments(node: SyntaxNode): readonly SyntaxNode[] {
+  return node.namedChildren.filter((child) => child.type !== "comment");
+}
+
+function readReferencePart(node: SyntaxNode): PythonExpression | undefined {
+  const reference = readReference(node);
+  return reference && [reference];
 }
 
 function readString(node: SyntaxNode): PythonExpression | undefined {
@@ -224,7 +281,8 @@ function readString(node: SyntaxNode): PythonExpression | undefined {
 
 function readStringPart(part: SyntaxNode): string | PythonReference | undefined {
   if (part.type === "string_content") return readStringContent(part);
-  return readOnlyChild(part, readReference);
+  const [expression, ...others] = part.namedChildren;
+  return expression && others.length === 0 ? readReference(expression) : undefined;
 }
 
 function readStringContent(content: SyntaxNode): string | undefined {
@@ -234,28 +292,37 @@ function readStringContent(content: SyntaxNode): string | undefined {
 }
 
 /** Undefined for anything that is not a chain of attributes, calls, subscripts and awaits on one name. */
-export function readReference(node: SyntaxNode): PythonReference | undefined {
-  switch (node.type) {
-    case "identifier":
-      return { root: node.text, path: [] };
-    case "none":
-      return { root: NONE_ROOT, path: [] };
-    case "parenthesized_expression":
-      return readOnlyChild(node, readReference);
-    case "attribute":
-      return extendReference(node.childForFieldName("object"), node.childForFieldName("attribute")?.text ?? "");
-    case "call":
-      return extendReference(node.childForFieldName("function"), CALL_STEP);
-    case "subscript":
-      return extendReference(node.childForFieldName("value"), SUBSCRIPT_STEP);
-    case "await":
-      return extendReference(node.namedChild(0), AWAIT_STEP);
-    default:
-      return undefined;
+export function readReference(expression: SyntaxNode): PythonReference | undefined {
+  const steps: string[] = [];
+  let node: SyntaxNode | null | undefined = expression;
+  while (node && steps.length <= MAX_REFERENCE_STEPS) {
+    switch (node.type) {
+      case "identifier":
+        return { root: node.text, path: steps.reverse() };
+      case "none":
+        return { root: NONE_ROOT, path: steps.reverse() };
+      case "parenthesized_expression":
+        node = withoutComments(node)[0];
+        break;
+      case "attribute":
+        steps.push(node.childForFieldName("attribute")?.text ?? "");
+        node = node.childForFieldName("object");
+        break;
+      case "call":
+        steps.push(CALL_STEP);
+        node = node.childForFieldName("function");
+        break;
+      case "subscript":
+        steps.push(SUBSCRIPT_STEP);
+        node = node.childForFieldName("value");
+        break;
+      case "await":
+        steps.push(AWAIT_STEP);
+        node = node.namedChild(0);
+        break;
+      default:
+        return undefined;
+    }
   }
-}
-
-function extendReference(target: SyntaxNode | null, step: string): PythonReference | undefined {
-  const reference = target ? readReference(target) : undefined;
-  return reference && { root: reference.root, path: [...reference.path, step] };
+  return undefined;
 }

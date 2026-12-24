@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compileSources } from "./compile-sources";
+import { compileSources, type CompiledSources } from "./compile-sources";
 
 const RECIPES_ROUTER = `
 from fastapi import APIRouter
@@ -11,6 +11,11 @@ def list_recipes(): pass
 
 function routesOf(sources: Readonly<Record<string, string>>): readonly string[] {
   return compileSources(sources).routes;
+}
+
+function partialPathsOf(compiled: CompiledSources): Readonly<Record<string, boolean>> {
+  return Object.fromEntries(compiled.routes.map((name) =>
+    [name, compiled.symbolNamed(`route:${name}`)?.metadata?.isPathPartial === true]));
 }
 
 describe("FastAPI routes on controller classes", () => {
@@ -111,6 +116,62 @@ app.include_router(router, prefix="/v2")
     })).toEqual(["GET:/v1/recipes", "GET:/v2/recipes"]);
   });
 
+  it("keeps a certain mount next to one with a computed prefix", () => {
+    const compiled = compileSources({
+      "app.py": `
+from fastapi import FastAPI
+from recipes import router
+from settings import load_prefix
+app = FastAPI()
+app.include_router(router, prefix="/v1")
+app.include_router(router, prefix=load_prefix())
+`,
+      "recipes.py": RECIPES_ROUTER,
+    });
+    expect(partialPathsOf(compiled)).toEqual({ "GET:/recipes": true, "GET:/v1/recipes": false });
+  });
+
+  it("drops the slash that ends a mount path", () => {
+    expect(routesOf({
+      "app.py": `
+from fastapi import FastAPI
+app = FastAPI()
+users = FastAPI()
+app.mount("/users/", users)
+@users.get("/self")
+def me(): pass
+`,
+    })).toEqual(["GET:/users/self"]);
+  });
+
+  it("reads names that the class body binds", () => {
+    expect(routesOf({
+      "app.py": `
+from fastapi import FastAPI
+app = FastAPI()
+PATH = "/module"
+class Users:
+    PATH = "/users"
+    @app.get(PATH)
+    def list(self): pass
+`,
+    })).toEqual(["GET:/users"]);
+  });
+
+  it("reads api_route methods next to a comment", () => {
+    expect(routesOf({
+      "app.py": `
+from fastapi import FastAPI
+app = FastAPI()
+@app.api_route("/ping", methods=[
+    "GET",  # browsers
+    "HEAD",
+])
+def ping(): pass
+`,
+    })).toEqual(["GET:/ping", "HEAD:/ping"]);
+  });
+
   it("ignores where a test mounts an application router", () => {
     expect(routesOf({
       "app.py": `
@@ -176,6 +237,74 @@ def items(): pass
     expect(routes).toEqual(["GET:/items"]);
   });
 
+  it.each([
+    ["assigned after construction", 'router = APIRouter()\nrouter.prefix = "/late"'],
+    ["set by a subclass through its options", `class Admin(APIRouter):
+    def __init__(self, **kwargs):
+        kwargs["prefix"] = "/admin"
+        super().__init__(**kwargs)
+router = Admin()`],
+    ["set by a subclass on itself", `class Admin(APIRouter):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.prefix = "/admin"
+router = Admin()`],
+  ])("marks a path below a prefix %s as partial", (_name, router) => {
+    const compiled = compileSources({
+      "app.py": `
+from fastapi import APIRouter, FastAPI
+app = FastAPI()
+${router}
+app.include_router(router)
+@router.get("/items")
+def items(): pass
+`,
+    });
+    expect(partialPathsOf(compiled)).toEqual({ "GET:/items": true });
+  });
+
+  it("does not mark a certain route that shares its path with a partial one", () => {
+    const compiled = compileSources({
+      "app.py": `
+from fastapi import APIRouter, FastAPI
+app = FastAPI()
+unmounted = APIRouter()
+@unmounted.get("/health")
+def other(): pass
+@app.get("/health")
+def health(): pass
+`,
+    });
+    expect(partialPathsOf(compiled)).toEqual({ "GET:/health": false });
+  });
+
+  it("limits the routes of routers that are included twice at every level", () => {
+    const levels = Array.from({ length: 40 }, (_, level) => `
+r${level + 1} = APIRouter()
+r${level}.include_router(r${level + 1}, prefix="/a")
+r${level}.include_router(r${level + 1}, prefix="/b")`).join("");
+    expect(routesOf({
+      "app.py": `
+from fastapi import APIRouter, FastAPI
+r0 = FastAPI()${levels}
+@r40.get("/items")
+def items(): pass
+`,
+    }).length).toBeLessThanOrEqual(64);
+  });
+
+  it("gives a path that is defined through itself no route", () => {
+    expect(routesOf({
+      "app.py": `
+from fastapi import FastAPI
+app = FastAPI()
+path = ${"path + ".repeat(30)}path
+@app.get(path)
+def items(): pass
+`,
+    })).toEqual([]);
+  });
+
   it("survives routers that include each other", () => {
     expect(routesOf({
       "app.py": `
@@ -211,6 +340,29 @@ from fastapi import FastAPI
 app = FastAPI()
 @app.api_route("/ping", methods=["GET", *EXTRA_METHODS])
 def ping(): pass
+`,
+    })).toEqual([]);
+  });
+
+  it("keeps a bare verb decorator on a function as a route", () => {
+    expect(routesOf({
+      "app.py": `
+from litestar import get
+@get("/items")
+def items(): pass
+`,
+    })).toEqual(["GET:/items"]);
+  });
+
+  it("does not take the methods of an HTTP client or a cache for routes", () => {
+    expect(routesOf({
+      "client.py": `
+import uplink
+class Client:
+    @uplink.get("/users")
+    def users(self): pass
+    @cache.get("/key")
+    def cached(self): pass
 `,
     })).toEqual([]);
   });

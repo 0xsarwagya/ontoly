@@ -11,16 +11,18 @@ import {
 import {
   assignedValue,
   dropGlobalNames,
-  functionScopeId,
   openFunctionScope,
   readArguments,
   readExpression,
   readReference,
   recordBindings,
-  recordModuleBindings,
+  recordBlockBindings,
+  scopeIdOf,
+  walkSyntax,
   type PythonBinding,
   type PythonCallArgument,
   type PythonExpression,
+  type PythonMutation,
   type PythonReference,
   type PythonScope,
   type ScopeContext,
@@ -34,6 +36,7 @@ export {
   type PythonBinding,
   type PythonCallArgument,
   type PythonExpression,
+  type PythonMutation,
   type PythonReference,
   type PythonScope,
 } from "./bindings";
@@ -62,6 +65,7 @@ export interface PythonProject {
   readonly nestedDecorators: readonly PythonDecorator[];
   readonly scopes: readonly PythonScope[];
   readonly bindings: readonly PythonBinding[];
+  readonly mutations: readonly PythonMutation[];
   readonly calls: readonly PythonCall[];
   readonly assignments: readonly PythonAssignment[];
   readonly instanceAttributes: readonly PythonInstanceAttribute[];
@@ -258,6 +262,7 @@ export function analyzePythonProject(input: AnalyzePythonProjectInput): PythonPr
   const nestedDecorators: PythonDecorator[] = [];
   const scopes: PythonScope[] = [];
   const bindings: PythonBinding[] = [];
+  const mutations: PythonMutation[] = [];
   const calls: PythonCall[] = [];
   const assignments: PythonAssignment[] = [];
   const instanceAttributes: PythonInstanceAttribute[] = [];
@@ -321,6 +326,7 @@ export function analyzePythonProject(input: AnalyzePythonProjectInput): PythonPr
       diagnostics,
       scopes,
       bindings: [],
+      mutations,
       globalNames: new Set(),
       returnValues: new Map(),
       nestedDecorators,
@@ -328,7 +334,7 @@ export function analyzePythonProject(input: AnalyzePythonProjectInput): PythonPr
 
     const moduleScope = { id: moduleId, ownerId: moduleId, file };
     scopes.push(moduleScope);
-    recordModuleBindings(ctx, tree.rootNode, moduleScope);
+    recordBlockBindings(ctx, tree.rootNode, moduleScope);
     walkModule(ctx, tree.rootNode, moduleId);
     for (const binding of dropGlobalNames(ctx)) bindings.push(binding);
   }
@@ -346,6 +352,7 @@ export function analyzePythonProject(input: AnalyzePythonProjectInput): PythonPr
     nestedDecorators,
     scopes,
     bindings,
+    mutations,
     calls,
     assignments,
     instanceAttributes,
@@ -381,9 +388,12 @@ const MODULE_LEVEL_BLOCK_TYPES = new Set([
 ]);
 
 function walkModule(ctx: FileContext, moduleNode: SyntaxNode, ownerId: string): void {
-  for (const child of moduleNode.namedChildren) {
-    processTopLevelNode(ctx, child, ownerId);
-  }
+  walkSyntax(moduleNode, ownerId, (node) => {
+    const isBlock = node === moduleNode || MODULE_LEVEL_BLOCK_TYPES.has(node.type);
+    if (isBlock) return ownerId;
+    processTopLevelNode(ctx, node, ownerId);
+    return undefined;
+  });
 }
 
 function processTopLevelNode(ctx: FileContext, node: SyntaxNode, ownerId: string): void {
@@ -412,10 +422,6 @@ function processTopLevelNode(ctx: FileContext, node: SyntaxNode, ownerId: string
       collectBodyFacts(ctx, expr, { id: ownerId, ownerId, file: ctx.file });
       break;
     }
-    default:
-      if (MODULE_LEVEL_BLOCK_TYPES.has(node.type)) {
-        walkModule(ctx, node, ownerId);
-      }
   }
 }
 
@@ -513,17 +519,33 @@ function processClassDefinition(
 
   const block = node.namedChildren.find(c => c.type === "block");
   if (block) {
-    walkClassBody(ctx, block, classId, className);
+    const scope = openClassScope(ctx, node, classId, ctx.moduleId);
+    walkClassBody(ctx, block, { classId, className, scope });
   }
 }
 
-function walkClassBody(ctx: FileContext, block: SyntaxNode, classId: string, className: string): void {
+interface ClassBody {
+  readonly classId: string;
+  readonly className: string;
+  readonly scope: PythonScope;
+}
+
+function openClassScope(ctx: FileContext, classNode: SyntaxNode, ownerId: string, parentId: string): PythonScope {
+  const scope = { id: scopeIdOf(ctx.file, classNode), ownerId, file: ctx.file, parentId };
+  ctx.scopes.push(scope);
+  const body = classNode.childForFieldName("body");
+  if (body) recordBlockBindings(ctx, body, scope);
+  return scope;
+}
+
+function walkClassBody(ctx: FileContext, block: SyntaxNode, body: ClassBody): void {
+  const { classId } = body;
   for (let i = 0; i < block.namedChildCount; i++) {
     const child = block.namedChild(i)!;
     if (child.type === "function_definition") {
-      processMethodDefinition(ctx, child, classId, className, []);
+      processMethodDefinition(ctx, child, body, []);
     } else if (child.type === "decorated_definition") {
-      processDecoratedClassMember(ctx, child, classId, className);
+      processDecoratedClassMember(ctx, child, body);
     } else if (child.type === "expression_statement") {
       const expr = child.namedChild(0);
       if (expr?.type === "assignment") {
@@ -531,7 +553,7 @@ function walkClassBody(ctx: FileContext, block: SyntaxNode, classId: string, cla
         recordClassLevelAttribute(ctx, expr, classId);
       }
     } else {
-      collectNestedDecorators(ctx, child, classId);
+      collectNestedDecorators(ctx, child, body.scope);
     }
   }
 }
@@ -539,8 +561,7 @@ function walkClassBody(ctx: FileContext, block: SyntaxNode, classId: string, cla
 function processMethodDefinition(
   ctx: FileContext,
   node: SyntaxNode,
-  classId: string,
-  className: string,
+  { classId, className, scope: classScope }: ClassBody,
   methodDecorators: PythonDecorator[],
 ): void {
   const nameNode = node.namedChildren.find(c => c.type === "identifier");
@@ -557,7 +578,13 @@ function processMethodDefinition(
 
   const parameters = extractParameters(node);
   const returnAnnotation = extractReturnAnnotation(node);
-  const scope = { id: functionScopeId(ctx.file, node), ownerId: methodId, file: ctx.file, parentId: ctx.moduleId };
+  const scope = {
+    id: scopeIdOf(ctx.file, node),
+    ownerId: methodId,
+    file: ctx.file,
+    parentId: ctx.moduleId,
+    classScopeId: classScope.id,
+  };
 
   const method: PythonMethod = {
     id: methodId,
@@ -602,20 +629,12 @@ function recordClassLevelAttribute(ctx: FileContext, assignment: SyntaxNode, cla
 }
 
 // `self` in a nested class is that class's instance, so its bindings are not collected here.
-function collectInstanceAttributes(
-  ctx: FileContext,
-  node: SyntaxNode,
-  classId: string,
-  scopeId: string,
-): void {
-  if (node.type === "class_definition") return;
-  if (node.type === "assignment") {
-    recordSelfAssignment(ctx, node, classId, scopeId);
-  }
-  const childScopeId = node.type === "function_definition" ? functionScopeId(ctx.file, node) : scopeId;
-  for (const child of node.namedChildren) {
-    collectInstanceAttributes(ctx, child, classId, childScopeId);
-  }
+function collectInstanceAttributes(ctx: FileContext, body: SyntaxNode, classId: string, bodyScopeId: string): void {
+  walkSyntax(body, bodyScopeId, (node, scopeId) => {
+    if (node.type === "class_definition") return undefined;
+    if (node.type === "assignment") recordSelfAssignment(ctx, node, classId, scopeId);
+    return node.type === "function_definition" ? scopeIdOf(ctx.file, node) : scopeId;
+  });
 }
 
 const UNPACKING_TARGET_TYPES = new Set(["pattern_list", "tuple_pattern", "list_pattern"]);
@@ -674,7 +693,7 @@ function processFunctionDefinition(
   const isAsync = hasAsyncKeyword(node);
   const parameters = extractParameters(node);
   const returnAnnotation = extractReturnAnnotation(node);
-  const scope = { id: functionScopeId(ctx.file, node), ownerId: funcId, file: ctx.file, parentId: ctx.moduleId };
+  const scope = { id: scopeIdOf(ctx.file, node), ownerId: funcId, file: ctx.file, parentId: ctx.moduleId };
 
   const func: PythonFunction = {
     id: funcId,
@@ -708,7 +727,7 @@ function processDecoratedDefinition(ctx: FileContext, node: SyntaxNode, ownerId:
   const targetType = definitionNode.type === "class_definition" ? "Class" as const : "Function" as const;
   const targetId = createNodeId({ type: targetType, name: targetName, file: ctx.file });
 
-  const extractedDecorators = recordDecorators(ctx, node, targetId);
+  const extractedDecorators = recordDecorators(ctx, node, targetId, ctx.moduleId);
 
   if (definitionNode.type === "class_definition") {
     processClassDefinition(ctx, definitionNode, ownerId, extractedDecorators);
@@ -720,37 +739,50 @@ function processDecoratedDefinition(ctx: FileContext, node: SyntaxNode, ownerId:
 function processDecoratedClassMember(
   ctx: FileContext,
   node: SyntaxNode,
-  classId: string,
-  className: string,
+  body: ClassBody,
 ): void {
   const definitionNode = node.namedChildren.find(c => c.type === "function_definition");
   if (!definitionNode) {
-    collectNestedDecorators(ctx, node, classId);
+    collectNestedDecorators(ctx, node, body.scope);
     return;
   }
 
   const nameNode = definitionNode.namedChildren.find(c => c.type === "identifier");
   const methodName = nameNode?.text ?? "";
-  const fullName = `${className}.${methodName}`;
+  const fullName = `${body.className}.${methodName}`;
   const targetId = createNodeId({ type: "Method", name: fullName, file: ctx.file });
 
-  const extractedDecorators = recordDecorators(ctx, node, targetId);
-  processMethodDefinition(ctx, definitionNode, classId, className, extractedDecorators);
+  const extractedDecorators = recordDecorators(ctx, node, targetId, body.scope.id);
+  processMethodDefinition(ctx, definitionNode, body, extractedDecorators);
 }
 
-function recordDecorators(ctx: FileContext, decoratedNode: SyntaxNode, targetId: string): PythonDecorator[] {
-  const decorators = extractDecorators(ctx, decoratedNode, targetId, ctx.moduleId);
+function recordDecorators(
+  ctx: FileContext,
+  decoratedNode: SyntaxNode,
+  targetId: string,
+  scopeId: string,
+): PythonDecorator[] {
+  const decorators = extractDecorators(ctx, decoratedNode, targetId, scopeId);
   ctx.decorators.push(...decorators);
   return decorators;
 }
 
-function collectNestedDecorators(ctx: FileContext, node: SyntaxNode, ownerId: string): void {
-  if (node.type === "decorated_definition") {
-    ctx.nestedDecorators.push(...extractDecorators(ctx, node, ownerId, ctx.moduleId));
-  }
-  for (const child of node.namedChildren) {
-    collectNestedDecorators(ctx, child, ownerId);
-  }
+function collectNestedDecorators(ctx: FileContext, root: SyntaxNode, classScope: PythonScope): void {
+  const { ownerId } = classScope;
+  // The parent of a class body's functions and classes is the function or module around the class.
+  walkSyntax(root, { scope: classScope, parentId: ctx.moduleId }, (node, state) => {
+    if (node.type === "decorated_definition") {
+      ctx.nestedDecorators.push(...extractDecorators(ctx, node, ownerId, state.scope.id));
+    }
+    if (node.type === "class_definition") {
+      return { ...state, scope: openClassScope(ctx, node, ownerId, state.parentId) };
+    }
+    if (node.type !== "function_definition") return state;
+    const scope = { id: scopeIdOf(ctx.file, node), ownerId, file: ctx.file, parentId: state.parentId };
+    openFunctionScope(ctx, scope, extractParameters(node), false);
+    recordBlockBindings(ctx, node.childForFieldName("body") ?? node, scope);
+    return { scope, parentId: scope.id };
+  });
 }
 
 function extractDecorators(
@@ -922,40 +954,39 @@ function returnValuesOf(ctx: FileContext, scopeId: string): (PythonExpression | 
 }
 
 // Calls, imports, bindings and returned values; a nested function belongs to the declaration around it.
-function collectBodyFacts(ctx: FileContext, node: SyntaxNode, scope: PythonScope): void {
-  switch (node.type) {
-    case "call":
-      processCall(ctx, node, scope);
-      break;
-    case "import_statement":
-      processImportStatement(ctx, node);
-      return;
-    case "import_from_statement":
-      processImportFromStatement(ctx, node);
-      return;
-    case "decorated_definition":
-      ctx.nestedDecorators.push(...extractDecorators(ctx, node, scope.ownerId, scope.id));
-      break;
-    case "return_statement": {
-      const value = node.namedChild(0);
-      if (value) returnValuesOf(ctx, scope.id).push(readExpression(value));
-      break;
+function collectBodyFacts(ctx: FileContext, body: SyntaxNode, bodyScope: PythonScope): void {
+  walkSyntax(body, bodyScope, (node, scope) => {
+    switch (node.type) {
+      case "call":
+        processCall(ctx, node, scope);
+        break;
+      case "import_statement":
+        processImportStatement(ctx, node);
+        return undefined;
+      case "import_from_statement":
+        processImportFromStatement(ctx, node);
+        return undefined;
+      case "decorated_definition":
+        ctx.nestedDecorators.push(...extractDecorators(ctx, node, scope.ownerId, scope.id));
+        break;
+      case "return_statement": {
+        const value = node.namedChild(0);
+        if (value) returnValuesOf(ctx, scope.id).push(readExpression(value));
+        break;
+      }
+      case "yield":
+        returnValuesOf(ctx, scope.id).push(undefined);
+        break;
     }
-    case "yield":
-      returnValuesOf(ctx, scope.id).push(undefined);
-      break;
-  }
-  if (scope.id !== ctx.moduleId) recordBindings(ctx, node, scope);
-  const childScope = NESTED_FUNCTION_TYPES.has(node.type) ? openNestedScope(ctx, node, scope) : scope;
-  for (const child of node.namedChildren) {
-    collectBodyFacts(ctx, child, childScope);
-  }
+    if (scope.id !== ctx.moduleId) recordBindings(ctx, node, scope);
+    return NESTED_FUNCTION_TYPES.has(node.type) ? openNestedScope(ctx, node, scope) : scope;
+  });
 }
 
 const NESTED_FUNCTION_TYPES = new Set(["function_definition", "lambda"]);
 
 function openNestedScope(ctx: FileContext, node: SyntaxNode, parent: PythonScope): PythonScope {
-  const scope = { id: functionScopeId(ctx.file, node), ownerId: parent.ownerId, file: ctx.file, parentId: parent.id };
+  const scope = { id: scopeIdOf(ctx.file, node), ownerId: parent.ownerId, file: ctx.file, parentId: parent.id };
   openFunctionScope(ctx, scope, extractParameters(node), false);
   return scope;
 }

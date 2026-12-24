@@ -46,6 +46,14 @@ describe("Python calls through re-exports", () => {
     })).toEqual(["run -> listed"]);
   });
 
+  it("reads an __all__ list that holds a comment", () => {
+    expect(callsOf({
+      "lib/__init__.py": "from .impl import *\n",
+      "lib/impl.py": "__all__ = [\n    # public\n    'listed',\n]\ndef listed(): pass\n",
+      "main.py": "import lib\ndef run():\n    lib.listed()\n",
+    })).toEqual(["run -> listed"]);
+  });
+
   it("gives a name that two star imports provide no edge", () => {
     expect(callsOf({
       "lib/__init__.py": "from .first import *\nfrom .second import *\n",
@@ -98,6 +106,35 @@ def run(recipes: Recipes):
   });
 });
 
+describe("Python calls in generated code", () => {
+  const DEPTH = 6_000;
+  const CHAIN_STEPS = 3_000;
+  const MAX_MILLISECONDS = 10_000;
+
+  it.each([
+    ["concatenated strings", `text = (${'"a" + '.repeat(DEPTH)}"a")\n`],
+    ["chained assignment targets", `${"text = ".repeat(DEPTH)}1\n`],
+    ["variables that copy each other", Array.from({ length: DEPTH }, (_, index) => `v${index + 1} = v${index}\n`).join("")],
+    ["nested Optional types", `def save(store: ${"Optional[".repeat(DEPTH)}Store${"]".repeat(DEPTH)}):\n    store.save()\n`],
+    ["nested parentheses", `text = ${"(".repeat(DEPTH)}1${")".repeat(DEPTH)}\n`],
+  ])("compiles a file with thousands of %s", (_name, source) => {
+    const lastCopy = `v${DEPTH}.save()\n`;
+    expect(callsOf({ "main.py": `def f(): pass\nv0 = 1\n${source}def run():\n    f()\n    ${lastCopy}` })).toEqual(["run -> f"]);
+  });
+
+  it("compiles thousands of modules that re-export each other", () => {
+    const modules = Array.from({ length: DEPTH }, (_, index) => [`m${index}.py`, `from m${index + 1} import go\n`]);
+    expect(callsOf({ ...Object.fromEntries(modules), "main.py": "from m0 import go\ndef f(): pass\ndef run():\n    f()\n    go()\n" }))
+      .toEqual(["run -> f"]);
+  });
+
+  it("reads a long fluent chain without rereading it at every step", () => {
+    const started = performance.now();
+    callsOf({ "main.py": `def run(query):\n    query${".where(1)".repeat(CHAIN_STEPS)}\n` });
+    expect(performance.now() - started).toBeLessThan(MAX_MILLISECONDS);
+  });
+});
+
 describe("Python calls with an uncertain target", () => {
   it.each([
     ["an untyped parameter", "def run(store):\n    store.save()\n"],
@@ -105,6 +142,15 @@ describe("Python calls with an uncertain target", () => {
     ["a variable that takes two types", "def run(flag):\n    store = Store()\n    if flag:\n        store = OtherStore()\n    store.save()\n"],
     ["a parameter named like an import", "def run(Store):\n    Store.save()\n"],
     ["a base outside the repository", "from vendor import Base\nclass Child(Base, Store): pass\ndef run(child: Child):\n    child.save()\n"],
+    ["an annotated parameter assigned another class", "def run(store: Store):\n    store = OtherStore()\n    store.save()\n"],
+    ["an annotated parameter reused by a loop", "def run(store: Store, stores):\n    for store in stores:\n        store.save()\n"],
+    ["an annotated parameter reused by a with block", "def run(store: Store):\n    with open('p') as store:\n        store.save()\n"],
+    ["an annotated parameter reused by a walrus", "def run(store: Store):\n    if (store := open('p')):\n        store.save()\n"],
+    ["an annotated parameter converted to a plain value", "def run(store: Store):\n    store = dict(store)\n    store.save()\n"],
+    ["a class declared in the function", "def run():\n    class Store: pass\n    store: Store = Store()\n    store.save()\n"],
+    ["a class that the class body renames", "class Runner:\n    Store = object\n    def run(self, store: Store):\n        store.save()\n"],
+    ["a variable that a nested function rebinds", "def run():\n    store = Store()\n    def swap():\n        nonlocal store\n        store = OtherStore()\n    store.save()\n"],
+    ["an attribute later set to another class", "class Runner:\n    store: Store\n    def swap(self):\n        self.store = OtherStore()\n    def run(self):\n        self.store.save()\n"],
     ["a function passed as a value", "def job(): pass\ndef run(schedule):\n    schedule(job)\n"],
   ])("gives %s no edge", (_name, source) => {
     expect(callsWithStore(source)).toEqual([]);

@@ -8,6 +8,7 @@ import type {
 } from "@0xsarwagya/ontoly-python";
 
 const WILDCARD_IMPORT = "*";
+const MAX_SEARCHED_MODULES = 1_000;
 
 // Bases that supply no methods or attributes a subclass could call.
 const INERT_BASES = new Set(["object", "ABC", "abc.ABC", "Generic", "typing.Generic", "Protocol", "typing.Protocol"]);
@@ -117,7 +118,7 @@ export class PythonNameResolver {
   private search(file: string, name: string, visited: Set<string>): Location | undefined {
     const key = locationKey(file, name);
     if (this.classes.has(key) || this.callableKeys.has(key)) return { file, name };
-    if (visited.has(key)) return undefined;
+    if (visited.has(key) || visited.size >= MAX_SEARCHED_MODULES) return undefined;
     visited.add(key);
     if (this.importedKeys.has(key)) {
       const imported = this.bindings.get(key);
@@ -230,7 +231,7 @@ function mergeAncestors(sequences: readonly (readonly Ancestor[])[]): readonly A
 
 /** The words in a literal list, tuple or set of strings; undefined for any other expression. */
 export function readStringList(expression: string): readonly string[] | undefined {
-  const text = expression.trim();
+  const text = expression.replace(/#[^\n]*/g, "").trim();
   if (!["[]", "()", "{}"].includes(`${text.at(0)}${text.at(-1)}`)) return undefined;
   const elements = text.slice(1, -1).split(",").map((element) => element.trim());
   if (elements.at(-1) === "") elements.pop();

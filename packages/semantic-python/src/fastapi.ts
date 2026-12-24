@@ -16,11 +16,6 @@ import { analyzeTypes, type PythonTypeInference } from "./type-inference";
 const ANALYZER_ID = "@0xsarwagya/ontoly-semantic-python:fastapi";
 const ANALYZER_VERSION = "1.1.0";
 
-const FASTAPI_MODULES = new Set([
-  "fastapi", "fastapi.routing", "fastapi.responses", "fastapi.middleware",
-  "fastapi.security", "fastapi.params",
-]);
-
 const HTTP_METHODS = new Set(["get", "post", "put", "delete", "patch", "head", "options", "trace"]);
 const MULTI_METHOD_DECORATOR = "api_route";
 const DEFAULT_METHOD = "GET";
@@ -52,7 +47,7 @@ export function createFastApiAnalyzer(): PythonFrameworkAnalyzer {
     capabilities: ["routes", "dependency-injection", "models"],
     detect: (project) => {
       const importEvidence = project.imports
-        .filter((i) => FASTAPI_MODULES.has(i.module) || i.module.startsWith("fastapi."))
+        .filter((i) => isFastApiModule(i.module))
         .map((i) => i.module);
       const decoratorEvidence = readRoutes(project).declarations.map(({ decorator }) => `@${decorator.name}`);
       const evidence = [...new Set([...importEvidence, ...decoratorEvidence])].sort();
@@ -141,6 +136,10 @@ function createRouteFact(
   };
 }
 
+function isFastApiModule(module: string): boolean {
+  return module === "fastapi" || module.startsWith("fastapi.");
+}
+
 interface ProjectRoutes {
   readonly declarations: readonly RouteDeclaration[];
   readonly routers: FastApiRouters;
@@ -160,15 +159,21 @@ function readRoutes(project: PythonProject): ProjectRoutes {
 
 function findRouteDeclarations(project: PythonProject, routers: FastApiRouters): readonly RouteDeclaration[] {
   const { types } = analyzeTypes(project);
+  // HTTP clients and caches decorate methods with the same verbs, so a method needs a sign of FastAPI.
+  const fastApiFiles = new Set(project.imports.filter((item) => isFastApiModule(item.module)).map((item) => item.file));
   const functions = project.functions.flatMap((item) => item.decorators.map((decorator) =>
-    ({ decorator, owner: { mountedById: item.id, handlerId: item.id, span: item.span } })));
+    ({ decorator, isStrict: false, owner: { mountedById: item.id, handlerId: item.id, span: item.span } })));
   const methods = project.methods.flatMap((item) => item.decorators.map((decorator) =>
-    ({ decorator, owner: { mountedById: item.classId, handlerId: item.id, classId: item.classId, span: item.span } })));
+    ({ decorator, isStrict: true, owner: { mountedById: item.classId, handlerId: item.id, classId: item.classId, span: item.span } })));
   const nested = project.nestedDecorators.map((decorator) =>
-    ({ decorator, owner: { mountedById: decorator.targetId, span: decorator.span } }));
-  return [...functions, ...methods, ...nested].flatMap(({ decorator, owner }) => {
-    const declaration = readRouteDeclaration(decorator, owner, types, routers);
-    return declaration ? [declaration] : [];
+    ({ decorator, isStrict: true, owner: { mountedById: decorator.targetId, span: decorator.span } }));
+  return [...functions, ...methods, ...nested].flatMap(({ decorator, isStrict, owner }) => {
+    const declaration = readRouteDeclaration(decorator, owner, types);
+    if (!declaration) return [];
+    const isRouter = routers.isRouter(declaration.router);
+    const isCertain = !isStrict || fastApiFiles.has(decorator.file);
+    // `@mock.patch("module.name")` has a route verb too, but neither a router nor a path.
+    return isRouter || (isCertain && declaration.path !== undefined && /^(?:$|\/)/.test(declaration.path)) ? [declaration] : [];
   });
 }
 
@@ -176,21 +181,20 @@ function readRouteDeclaration(
   decorator: PythonDecorator,
   owner: RouteOwner,
   types: PythonTypeInference,
-  routers: FastApiRouters,
 ): RouteDeclaration | undefined {
-  const verb = decorator.reference?.path.at(-1) ?? "";
+  // `@router.get("/users")`, or `@get("/users")` on a function.
+  const isBareVerb = decorator.reference?.path.length === 0 && owner.classId === undefined;
+  const verb = decorator.reference?.path.at(-1) ?? (isBareVerb ? decorator.reference?.root : undefined) ?? "";
   const scope = types.contextOf(decorator.scopeId ?? "")?.scope;
   const isRouteVerb = HTTP_METHODS.has(verb) || verb === MULTI_METHOD_DECORATOR;
   if (!decorator.reference || !scope || !isRouteVerb) return undefined;
 
   const receiver = { root: decorator.reference.root, path: decorator.reference.path.slice(0, -1) };
-  const router = types.resolveVariable(receiver, scope);
+  const router = isBareVerb ? [] : types.resolveVariable(receiver, scope);
   const pathArgument = decorator.callArguments?.find((argument) => argument.keyword === "path")
     ?? decorator.callArguments?.find((argument) => argument.keyword === undefined);
-  const path = types.resolveText(pathArgument?.value, scope);
-  // `@mock.patch("module.name")` has a route verb too, but neither a router nor a path.
-  const isPath = path === "" || path?.startsWith("/");
-  if (!isPath && !routers.isRouter(router)) return undefined;
+  const isDefaultPath = isBareVerb && decorator.expression.endsWith("()");
+  const path = isDefaultPath ? "/" : types.resolveText(pathArgument?.value, scope);
   return { decorator, owner, router, path, methods: readMethods(decorator, verb) };
 }
 

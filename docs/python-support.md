@@ -65,9 +65,13 @@ frontend follows:
   outside the repository
 
 Everything else gets no edge: an untyped parameter, a union of two classes, a
-variable that holds two types, or a method behind a third-party base. When the
+variable that holds two types, an annotated name that is bound again to an
+unknown value or another class, or a method behind a third-party base. When the
 callee or its receiver is known to be from the repository, the call stays in
 the unresolved count of `ontoly coverage`.
+
+Generated code is read up to a limit: a chain of more than 64 attributes and
+calls, or a concatenation of more than 64 parts, counts as unknown.
 
 A function passed as a value (`schedule(purge_exports)`) is not a call and gets
 no edge, as in TypeScript and Go.
@@ -112,14 +116,18 @@ A route's path joins every prefix above it: `APIRouter(prefix=...)`,
 Prefixes may be literals, f-strings, concatenations or variables assigned once.
 A router mounted in several places gets one route for each.
 
-When a prefix is computed, a router is assigned twice, or a router never
-reaches a `FastAPI()` app, the route keeps the end of the path that is certain
+When a prefix is computed, a router is assigned twice, its `prefix` is changed
+after construction or by a subclass, or it never reaches a `FastAPI()` app, the route keeps the end of the path that is certain
 and carries `isPathPartial: true` in its metadata. A decorator whose own path or
 methods are computed gets no route. `ontoly coverage` counts it as missed and
 lists it as `file:line decorator`.
 
-Routes registered with `add_api_route()` and routers created in a loop or by a
-factory function are not read.
+A decorated method counts as a route when its receiver is a known router or the
+file imports FastAPI, because HTTP clients and caches use the same verbs.
+
+Not read, and not counted by coverage: a computed path on a receiver that is not
+a known router, routes registered with `add_api_route()`, and routers created in
+a loop or by a factory function.
 
 ## Determinism
 

@@ -24,6 +24,7 @@ function makeProject(overrides: Partial<PythonProject> = {}): PythonProject {
     nestedDecorators: [],
     scopes: [],
     bindings: [],
+    mutations: [],
     calls: [],
     assignments: [],
     instanceAttributes: [],
