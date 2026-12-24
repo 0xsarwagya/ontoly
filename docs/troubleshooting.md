@@ -53,6 +53,37 @@ ontoly doctor .
 ontoly coverage .
 ```
 
+## A build runs out of memory
+
+Memory grows with the amount of source. A TypeScript monorepo with 13,652 files
+and 49 MB of source builds with a Node.js heap of 3.2 GB; a small repository
+needs a few hundred MB.
+
+`ontoly build` can use up to three quarters of the memory the machine or
+container has, so you don't have to set anything.
+
+`ONTOLY4003` means that was not enough. Build on a machine with more memory, or
+skip directories you don't need in `ontoly.config.ts`:
+
+```ts
+export default {
+  exclude: ["generated", "apps/legacy"],
+};
+```
+
+To set the limit yourself, in MB, use Node's own option. Ontoly then leaves it
+as it is:
+
+```sh
+NODE_OPTIONS=--max-old-space-size=8192 ontoly build .
+```
+
+In PowerShell:
+
+```powershell
+$env:NODE_OPTIONS = "--max-old-space-size=8192"; ontoly build .
+```
+
 ## Validation fails locally
 
 Run:
