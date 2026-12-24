@@ -70,6 +70,18 @@ describe("unresolved calls in query output", () => {
     expect(formatQueryResult("callers", runQuery("callers", []), undefined)).toContain("does not prove that it is unused");
   });
 
+  it("says that callers may not be recorded for a target that is not a function", () => {
+    const graph = createSoftwareGraph({
+      repository: { root: "/repo", name: "repo" },
+      nodes: [{ id: "import:src/use.ts:./lib", type: "Import", name: "./lib", file: "src/use.ts" }],
+      edges: [],
+      fileCount: 1,
+    });
+    const result = executeQueryOperation(createQueryEngine(graph), "callers", "import:src/use.ts:./lib", 3);
+
+    expect(formatQueryResult("callers", result, undefined)).toContain("Warning: The target resolved to Import ./lib");
+  });
+
   it("adds nothing to a result without a report", () => {
     expect(formatQueryResult("callers", CALLERS, undefined).split("\n")).toHaveLength(2);
   });

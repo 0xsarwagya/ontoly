@@ -51,12 +51,12 @@ export class PythonNameResolver {
     this.bindings = unambiguousBindings(bindings);
     this.callableNames = new Set([...project.functions, ...project.methods].map((callable) => unqualifiedName(callable.name)));
     this.importedNames = new Set(project.imports.flatMap(boundNameKeys));
-    const repositoryNames = new Set(bindings.map(([key]) => key));
     const modulePaths = listModulePathSuffixes(this.fileIds.keys());
-    this.externalNames = new Set(project.imports
-      .filter((imp) => this.importBindings(imp).length === 0 && !mayImportRepository(imp, modulePaths))
-      .flatMap(boundNameKeys)
-      .filter((key) => !repositoryNames.has(key)));
+    const repositoryNames = new Set([
+      ...bindings.map(([key]) => key),
+      ...project.imports.filter((imp) => mayImportRepository(imp, modulePaths)).flatMap(boundNameKeys),
+    ]);
+    this.externalNames = new Set([...this.importedNames].filter((key) => !repositoryNames.has(key)));
   }
 
   // Script ids of the in-repository modules an import loads; empty for third-party modules.
@@ -86,7 +86,7 @@ export class PythonNameResolver {
   // A declared name called on a value of unknown type, or bound by an import that does not resolve to one module.
   private mayCallRepository(call: PythonCall): boolean {
     if (!call.calleeName || !this.callableNames.has(unqualifiedName(call.calleeName))) return false;
-    const root = /^\(*([A-Za-z_]\w*)(?!\w*["'])/.exec(call.calleeName)?.[1];
+    const root = /^\(*([\p{ID_Start}_]\p{ID_Continue}*)(?!\p{ID_Continue}*["'])/u.exec(call.calleeName)?.[1];
     if (!root || this.externalNames.has(locationKey(call.file, root))) return false;
     return call.methodName !== undefined
       || this.importedNames.has(locationKey(call.file, root))

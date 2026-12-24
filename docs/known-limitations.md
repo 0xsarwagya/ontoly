@@ -31,14 +31,20 @@ where the graph ends.
 - `query callers`, `query dependents`, `query related`, `query impact`,
   `inspect`, `impact` and their MCP counterparts report the unresolved calls
   that share the target's name. The match is by name, so common names such as
-  `get` match calls to other functions too.
+  `get` match calls to other functions too. So do calls into a dependency or the
+  standard library that cannot be told apart from repository code: a TypeScript
+  package or global without installed types, a Go package whose name differs from
+  its import path (`redis` from `go-redis`), and a Python module that shares its
+  name with a repository directory.
 - Only direct calls to the target are checked, not calls to its callers. Import
   aliases (`import { load as read }`), functions passed as values and
   reflection leave no name to match, so an empty result never proves that a
   function is unused.
 - Some calls are never read, so they are neither edges nor unresolved: those in
-  Go package-level `var` initializers, and in Python decorator arguments,
-  default arguments and class bodies.
+  Go package-level `var` initializers, in Python decorator arguments, default
+  arguments and class bodies, and in TypeScript enum initializers and default
+  parameters of methods and constructors. Calls to a Python package that
+  `package-dir` maps to another directory name are not reported either.
 
 ## Framework support
 

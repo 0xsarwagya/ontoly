@@ -280,6 +280,7 @@ describe("Go call sites", () => {
         "\tutil.Tidy()",
         "\tstore.Load[int](1)",
         "\tforge.Tidy()",
+        "\t_ = store.Restock[int](nil)",
         "}",
       ].join("\n"),
       "store/store.go": "package store\n\ntype Shelf struct{}\n\nfunc (s Shelf) Restock() {}\n\nfunc Load[T any](value T) {}\n",

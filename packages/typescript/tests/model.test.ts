@@ -234,6 +234,8 @@ describe("typescript call sites", () => {
         { line: 6, callee: "context.isActionStep" },
         { line: 9, callee: "aliased.isActionStep" },
         { line: 14, callee: "this.vendor.isActionStep" },
+        { line: 15, callee: "context.vendor.isActionStep" },
+        { line: 16, callee: "vendor.isActionStep" },
       ],
     });
   });
@@ -590,6 +592,8 @@ async function createWorkspaceFixture(): Promise<string> {
       "export class Canceller {",
       "  constructor(private readonly vendor: any) {}",
       "  run(): void { this.vendor.isActionStep(\"action\"); }",
+      "  runAll(context: any): void { context.vendor.isActionStep(\"action\"); }",
+      "  runWith(vendor: any): void { vendor.isActionStep(\"action\"); }",
       "}",
     ].join("\n"),
   );

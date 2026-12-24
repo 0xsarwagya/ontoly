@@ -509,7 +509,8 @@ interface GoDeclarationIndex {
   readonly importedPackagePaths: ReadonlyMap<string, string>;
   readonly declaredFunctionKeys: ReadonlySet<string>;
   readonly declaredMethodKeys: ReadonlySet<string>;
-  readonly declaredNames: ReadonlySet<string>;
+  readonly functionNames: ReadonlySet<string>;
+  readonly methodNames: ReadonlySet<string>;
   readonly dotImportFiles: ReadonlySet<string>;
   readonly modulePaths: readonly string[];
 }
@@ -532,7 +533,8 @@ function indexGoDeclarations(project: GoProject): GoDeclarationIndex {
     importedPackagePaths: new Map(project.imports.map((imp) => [`${imp.file}\0${importedPackageName(imp)}`, imp.path])),
     declaredFunctionKeys: new Set(project.functions.map((func) => packageKey(func.file, func.name))),
     declaredMethodKeys: new Set(project.methods.map((method) => packageKey(method.file, methodName(method)))),
-    declaredNames: new Set([...project.functions.map((func) => func.name), ...project.methods.map(methodName)]),
+    functionNames: new Set(project.functions.map((func) => func.name)),
+    methodNames: new Set(project.methods.map(methodName)),
     dotImportFiles: new Set(project.imports.filter((imp) => imp.alias === ".").map((imp) => imp.file)),
     modulePaths: project.modulePaths,
   };
@@ -592,7 +594,11 @@ function mayCallRepository(call: GoCall, declarations: GoDeclarationIndex): bool
   const genericName = genericCalleeName(call);
   const callee = call.calleeName ?? genericName;
   const calledName = callee && findCalledName(callee);
-  if (!callee || !calledName || !declarations.declaredNames.has(calledName)) return false;
+  if (!callee || !calledName) return false;
+  // Methods need a receiver and take no type arguments, so `len(x)` or the conversion `List[int](x)` never means one.
+  const canBeMethod = callee !== calledName && genericName === undefined;
+  const isDeclared = declarations.functionNames.has(calledName) || (canBeMethod && declarations.methodNames.has(calledName));
+  if (!isDeclared) return false;
   if (callee === calledName) return genericName !== undefined || declarations.dotImportFiles.has(call.file);
   const root = /^[(*&]*(\w+)/.exec(callee)?.[1];
   const importPath = declarations.importedPackagePaths.get(`${call.file}\0${root}`);

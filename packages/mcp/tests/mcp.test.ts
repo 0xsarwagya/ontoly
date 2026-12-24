@@ -141,6 +141,10 @@ describe("mcp unresolved calls", () => {
     expect(runtime.execute({ capability: "ImpactAnalysis", input: { id: "fn:src/service.ts:load" } }).confidence.level).toBe("medium");
   });
 
+  it.each(["FindDeadCode", "FindUnusedFeature", "DeadCode"] as const)("lowers the envelope confidence of %s when nothing matches", (capability) => {
+    expect(createMcpRuntime(graph()).execute({ capability }).confidence.level).toBe("medium");
+  });
+
   it("marks unused-code candidates that an unresolved call may reach", () => {
     expect(runtime.execute({ capability: "FindDeadCode" }).result).toEqual([
       expect.objectContaining({ id: "fn:src/index.ts:main", unresolvedCallCount: 1 }),

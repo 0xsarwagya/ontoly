@@ -2144,10 +2144,8 @@ function classifyCall(
     return undefined;
   }
 
-  // `this.config` can share its name with an import, which the target then points at.
-  const isImportedName = ts.isIdentifier(findCalleeRoot(callee));
-
-  if (targetId && isImportedName) {
+  // The target is matched by name, so `context.logger.audit` can point at an unrelated `logger` import.
+  if (targetId && isImportBinding(context, findCalleeRoot(callee))) {
     return classifyPackageCall(context, targetId.slice("pkg:".length));
   }
 
@@ -2200,6 +2198,15 @@ function findCalleeRoot(callee: ts.Expression): ts.Expression {
   }
 
   return root;
+}
+
+function isImportBinding(context: AnalyzerContext, root: ts.Expression): boolean {
+  if (!ts.isIdentifier(root) || !context.importedIdentifiers.has(root.text)) {
+    return false;
+  }
+
+  const declarations = context.checker.getSymbolAtLocation(root)?.declarations ?? [];
+  return !declarations.some((declaration) => ts.findAncestor(declaration, ts.isFunctionLike));
 }
 
 function isRepositoryBinding(context: AnalyzerContext, name: string): boolean {

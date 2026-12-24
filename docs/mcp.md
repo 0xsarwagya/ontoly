@@ -69,8 +69,9 @@ Return rich per-node reports.
 The function, class and module reports, `FindDependents` and `ImpactAnalysis`
 carry `unresolvedCalls` for a function or method: calls with its name that have
 no edge. When there are any, or no caller was found, the response confidence is
-`medium` at most, and an agent should search the source. `FindDeadCode` and `FindUnusedFeature` add
-`unresolvedCallCount` to a node that such a call may reach.
+`medium` at most, and an agent should search the source. `FindDeadCode` and
+`FindUnusedFeature` add `unresolvedCallCount` to each node, and their confidence is
+`medium` whenever they list one.
 
 ## Trace and impact capabilities
 

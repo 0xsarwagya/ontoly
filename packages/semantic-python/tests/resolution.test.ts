@@ -127,10 +127,16 @@ describe("Python call sites", () => {
     });
   });
 
-  it("lists a call through an import that matches a repository path but does not resolve", () => {
+  it("lists calls through imports that match a repository path but do not resolve, and on non-ASCII names", () => {
     const jobs = compileFixture(["jobs/src/billing/invoices.py", "jobs/cron/nightly.py"]);
     const nightlyScript = [...jobs.symbolsById.values()].find((symbol) => symbol.kind === "Script" && symbol.file === "jobs/cron/nightly.py");
 
-    expect(nightlyScript?.metadata?.callSites).toMatchObject({ possible: [{ line: 7, callee: "send_invoice" }] });
+    expect(nightlyScript?.metadata?.callSites).toMatchObject({
+      possible: [
+        { line: 7, callee: "send_invoice" },
+        { line: 12, callee: "élément.dumps" },
+        { line: 22, callee: "dumps" },
+      ],
+    });
   });
 });

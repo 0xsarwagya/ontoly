@@ -255,7 +255,7 @@ function defaultCapabilities(options: McpRuntimeOptions = {}): readonly Register
     capability("FindCycles", "Find deterministic graph cycles.", objectInput(), objectOutput(), [
       { input: {} },
     ], (query) => ({ cycles: query.detectCycles().map((cycle) => [...cycle]) })),
-    capability("FindDeadCode", "Find functions and methods without inbound CALLS edges. A node with unresolvedCallCount may be in use.", objectInput(), arrayOutput("nodes"), [
+    capability("FindDeadCode", "Find functions and methods without inbound CALLS edges. A node with unresolvedCallCount above 0 may be in use.", objectInput(), arrayOutput("nodes"), [
       { input: {} },
     ], (query) =>
       query.findNodes()
@@ -307,7 +307,7 @@ function defaultCapabilities(options: McpRuntimeOptions = {}): readonly Register
     capability("FindConfigurationUsage", "Find configuration and environment variable usage edges.", objectInput(), objectOutput(), [
       { input: {} },
     ], (query) => findConfigurationUsage(query)),
-    capability("FindUnusedFeature", "Find services, routes, functions, and methods with no inbound semantic usage. A node with unresolvedCallCount may be in use.", objectInput(), arrayOutput("nodes"), [
+    capability("FindUnusedFeature", "Find services, routes, functions, and methods with no inbound semantic usage. A node with unresolvedCallCount above 0 may be in use.", objectInput(), arrayOutput("nodes"), [
       { input: {} },
     ], (query) => findUnusedFeature(query).map((node) => serializeUnusedNode(query, node))),
 	    capability("GraphStatistics", "Return deterministic graph statistics.", objectInput(), objectOutput(), [
@@ -610,8 +610,7 @@ function unresolvedCallFields(query: QueryEngine, node: SoftwareGraphNode): Json
 }
 
 function serializeUnusedNode(query: QueryEngine, node: SoftwareGraphNode): JsonObject {
-  const unresolvedCallCount = query.unresolvedCallsTo(node.id).length;
-  return { ...serializeNode(node), ...(unresolvedCallCount > 0 ? { unresolvedCallCount } : {}) };
+  return { ...serializeNode(node), unresolvedCallCount: query.unresolvedCallsTo(node.id).length };
 }
 
 function findResponsibleFunction(query: QueryEngine, value: string): JsonObject {
@@ -1064,7 +1063,7 @@ function deriveConfidence(result: JsonValue): JsonObject {
   };
 }
 
-// The report sits on the result, or in `statistics` of a semantic capability; unused-code lists carry counts per node.
+// The report sits on the result, or in `statistics` of a semantic capability; unused-code lists carry a count per node.
 function mayMissCallers(result: JsonValue): boolean {
   if (Array.isArray(result)) {
     return result.some((item) => isJsonObject(item) && item.unresolvedCallCount !== undefined);
@@ -1076,8 +1075,8 @@ function mayMissCallers(result: JsonValue): boolean {
 
   const statistics = isJsonObject(result.statistics) ? result.statistics : {};
   const report = result.unresolvedCalls ?? statistics.unresolvedCalls;
-  const possiblyCalled = statistics.possiblyCalled;
-  return (isJsonObject(report) && report.warning !== undefined) || (Array.isArray(possiblyCalled) && possiblyCalled.length > 0);
+  const hasUnusedCandidates = statistics.possiblyCalled !== undefined && statistics.candidates !== 0;
+  return hasUnusedCandidates || (isJsonObject(report) && report.warning !== undefined);
 }
 
 function isJsonObject(value: JsonValue | undefined): value is JsonObject {
