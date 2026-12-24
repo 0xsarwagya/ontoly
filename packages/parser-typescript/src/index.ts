@@ -26,13 +26,15 @@ import {
 export const TYPESCRIPT_FRONTEND_NAME = TYPESCRIPT_ANALYZER_NAME;
 export const TYPESCRIPT_FRONTEND_PASS_ID = "@0xsarwagya/ontoly-parser-typescript:frontend";
 export const TYPESCRIPT_FRONTEND_VERSION = TYPESCRIPT_ANALYZER_VERSION;
-export const TYPESCRIPT_FRONTEND_CACHE_VERSION = "1.7.0";
+export const TYPESCRIPT_FRONTEND_CACHE_VERSION = "1.8.0";
 
 export interface ParseTypeScriptFrontendInput {
   readonly root: string;
   readonly files: readonly string[];
   readonly compilerOptions?: ts.CompilerOptions | undefined;
   readonly host?: ts.CompilerHost | undefined;
+  /** Keep the compiler program in memory for the next parse of the same files. */
+  readonly incremental?: boolean | undefined;
 }
 
 export interface TypeScriptFrontendResult {
@@ -87,6 +89,7 @@ export function createTypeScriptFrontendPass(
         files,
         compilerOptions: options.compilerOptions,
         host,
+        incremental: context.invocation.mode === "watch",
       });
       const symbols = result.symbols.map((symbol) => ({
         ...symbol,
@@ -128,6 +131,7 @@ export function parseTypeScriptFrontend(
     files: input.files,
     compilerOptions: input.compilerOptions,
     host: input.host,
+    incremental: input.incremental,
   });
   const artifacts = generateCompilerArtifacts({
     project: semanticModel,

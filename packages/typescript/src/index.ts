@@ -9,6 +9,7 @@ import {
   createNodeId,
   normalizePath,
   stableHash,
+  stableHashValue,
   stableStringify,
   findCalledName,
   type CallResolution,
@@ -486,6 +487,19 @@ export function createInMemoryCompilerHost(
 }
 
 export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): TypeScriptProject {
+  // Collected in its own call so that the compiler program, several times the model's size, is free before hashing.
+  const project = normalizeTypeScriptProject(collectTypeScriptProject(input));
+
+  return {
+    ...project,
+    metadata: {
+      ...project.metadata,
+      deterministicHash: stableHashValue({ ...project, metadata: undefined }),
+    },
+  };
+}
+
+function collectTypeScriptProject(input: AnalyzeTypeScriptProjectInput): TypeScriptProject {
   const root = resolve(input.root);
   const configuredOptions = input.host
     ? (input.compilerOptions ?? {})
@@ -653,7 +667,7 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
     );
   }
 
-  const project = normalizeTypeScriptProject({
+  return {
     version: TYPESCRIPT_SEMANTIC_MODEL_VERSION,
     root,
     compilerVersion: TYPESCRIPT_ANALYZER_VERSION,
@@ -683,14 +697,6 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
       deterministicHash: "",
       fileCount: filesModel.length,
       symbolCount: symbols.size,
-    },
-  });
-
-  return {
-    ...project,
-    metadata: {
-      ...project.metadata,
-      deterministicHash: stableHash(stableStringify({ ...project, metadata: undefined })),
     },
   };
 }
@@ -1949,7 +1955,7 @@ function resolveExportTargetContext(
   contextsByFile: ReadonlyMap<string, AnalyzerContext>,
   specifier: string,
 ): AnalyzerContext | undefined {
-  const resolved = resolveImport(context, new Set(contextsByFile.keys()), specifier);
+  const resolved = resolveImport(context, context.projectFiles, specifier);
   return resolved.targetFile ? contextsByFile.get(resolved.targetFile) : undefined;
 }
 
@@ -3276,7 +3282,9 @@ function readCompilerOptionsFromConfig(configPath: string): ts.CompilerOptions {
     return {};
   }
 
-  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, dirname(configPath));
+  // Only the options are used, so the files the config includes are not listed: that walks its whole directory.
+  const host: ts.ParseConfigHost = { ...ts.sys, readDirectory: () => [] };
+  const parsed = ts.parseJsonConfigFileContent(config.config, host, dirname(configPath));
   return parsed.options;
 }
 
