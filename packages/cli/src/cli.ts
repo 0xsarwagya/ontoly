@@ -127,7 +127,13 @@ import {
   type McpToolServer,
 } from "@0xsarwagya/ontoly-mcp";
 import { createInteractiveHtmlGraph } from "@0xsarwagya/ontoly-plugin-html";
-import { createQueryEngine, type GraphStatistics, type GraphTraversal } from "@0xsarwagya/ontoly-query";
+import {
+  createQueryEngine,
+  createUnresolvedCallReport,
+  type GraphStatistics,
+  type GraphTraversal,
+  type UnresolvedCallReport,
+} from "@0xsarwagya/ontoly-query";
 import type { TypeScriptProject } from "@0xsarwagya/ontoly-typescript";
 import {
   doctorOntolySkills,
@@ -4529,7 +4535,13 @@ function inspectTarget(query: ReturnType<typeof createQueryEngine>, target: stri
     outgoing: query.outgoing(node.id).map(serializeEdge),
     related: query.related(node.id).map(serializeNode),
     diagnostics: query.graph.diagnostics.filter((diagnostic) => diagnostic.nodeId === node.id).map(serializeDiagnostic),
+    ...unresolvedCallFields(query, node),
   };
+}
+
+function unresolvedCallFields(query: ReturnType<typeof createQueryEngine>, node: SoftwareGraphNode): JsonObject {
+  const unresolvedCalls = createUnresolvedCallReport(query, node);
+  return unresolvedCalls ? { unresolvedCalls } : {};
 }
 
 function executeQueryOperation(
@@ -4551,7 +4563,7 @@ function executeQueryOperation(
       return { nodes: query.findNodes(target ?? "").map(serializeNode) };
     case "callers": {
       const node = readNode();
-      return { node: serializeNode(node), callers: query.callers(node.id).map(serializeNode) };
+      return { node: serializeNode(node), callers: query.callers(node.id).map(serializeNode), ...unresolvedCallFields(query, node) };
     }
     case "callees": {
       const node = readNode();
@@ -4563,11 +4575,11 @@ function executeQueryOperation(
     }
     case "dependents": {
       const node = readNode();
-      return { node: serializeNode(node), traversal: serializeTraversal(query.dependents(node.id, depth)) };
+      return { node: serializeNode(node), traversal: serializeTraversal(query.dependents(node.id, depth)), ...unresolvedCallFields(query, node) };
     }
     case "related": {
       const node = readNode();
-      return { node: serializeNode(node), related: query.related(node.id).map(serializeNode) };
+      return { node: serializeNode(node), related: query.related(node.id).map(serializeNode), ...unresolvedCallFields(query, node) };
     }
     case "impact": {
       const node = readNode();
@@ -4620,6 +4632,7 @@ function createImpactReport(
         .map(serializeNodeWithMetadata),
     },
     evidence: evidenceEdges.map(serializeEdge),
+    ...unresolvedCallFields(query, node),
   };
 }
 
@@ -4941,6 +4954,7 @@ function formatInspection(inspection: JsonObject): string {
     incoming,
     "Outgoing:",
     outgoing,
+    ...formatUnresolvedCalls(inspection),
   ].join("\n");
 }
 
@@ -5235,6 +5249,26 @@ function reportMermaid(query: ReturnType<typeof createQueryEngine>, target: stri
 }
 
 function formatQueryResult(operation: string, result: JsonObject, testPaths: readonly string[] | undefined): string {
+  return [formatQueryAnswer(operation, result, testPaths), ...formatUnresolvedCalls(result)].join("\n");
+}
+
+function formatUnresolvedCalls(result: JsonObject): readonly string[] {
+  const report = result.unresolvedCalls as UnresolvedCallReport | undefined;
+
+  if (!report?.warning) {
+    return [];
+  }
+
+  const hiddenCount = report.total - report.sites.length;
+  return [
+    "",
+    `Warning: ${report.warning}`,
+    ...report.sites.map((site) => `  ${site.file}:${site.line} ${site.callee}${site.isTest ? " (test)" : ""}`),
+    ...(hiddenCount > 0 ? [`  ... ${hiddenCount} more`] : []),
+  ];
+}
+
+function formatQueryAnswer(operation: string, result: JsonObject, testPaths: readonly string[] | undefined): string {
   if ("nodes" in result) {
     return ((result.nodes as readonly JsonObject[]) ?? []).map((node) => formatQueryNode(node, testPaths)).join("\n") || "No nodes found";
   }
@@ -6220,6 +6254,7 @@ export {
   OntolyCliError,
   createBoundedEvidencePack,
   commandHelp,
+  executeQueryOperation,
   formatCliError,
   formatLogPrefix,
   formatQueryResult,

@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { compareCodeUnits } from "@0xsarwagya/ontoly-core";
+import { compareCodeUnits, type CallResolution } from "@0xsarwagya/ontoly-core";
 import type {
   PythonCall,
   PythonClass,
@@ -9,6 +9,7 @@ import type {
 } from "@0xsarwagya/ontoly-python";
 
 const MAX_REEXPORT_HOPS = 8;
+const WILDCARD_IMPORT = "*";
 const CLASS_RECEIVERS = new Set(["self", "cls"]);
 
 // A module (name undefined) or a top-level name declared in a source file.
@@ -33,6 +34,9 @@ export class PythonNameResolver {
   private readonly methodClassIds: ReadonlyMap<string, string>;
   private readonly instanceAttributes: ReadonlyMap<string, readonly PythonInstanceAttribute[]>;
   private readonly bindings: ReadonlyMap<string, Location>;
+  private readonly callableNames: ReadonlySet<string>;
+  private readonly externalNames: ReadonlySet<string>;
+  private readonly repositoryNames: ReadonlySet<string>;
 
   constructor(project: PythonProject) {
     this.fileIds = new Map(project.files.map((file) => [file.file, file.id]));
@@ -42,9 +46,14 @@ export class PythonNameResolver {
     this.callableIds = idsByLocation([...project.functions, ...project.methods]);
     this.methodClassIds = new Map(project.methods.map((method) => [method.id, method.classId]));
     this.instanceAttributes = groupBindingsByAttribute(project.instanceAttributes);
-    this.bindings = unambiguousBindings(project.imports.flatMap((imp) =>
-      this.importBindings(imp).map(([name, location]) => [locationKey(imp.file, name), location] as const),
-    ));
+    const bindings = project.imports.flatMap((imp) =>
+      this.importBindings(imp).map(([name, location]) => [locationKey(imp.file, name), location] as const));
+    this.bindings = unambiguousBindings(bindings);
+    this.callableNames = new Set([...project.functions, ...project.methods].map((callable) => unqualifiedName(callable.name)));
+    this.repositoryNames = new Set(bindings.map(([key]) => key));
+    this.externalNames = new Set(project.imports
+      .filter((imp) => !imp.relative && this.importBindings(imp).length === 0)
+      .flatMap((imp) => externalNameKeys(imp, this.repositoryNames)));
   }
 
   // Script ids of the in-repository modules an import loads; empty for third-party modules.
@@ -63,6 +72,22 @@ export class PythonNameResolver {
       return receiverClassId && this.findMethodId(receiverClassId, call.methodName);
     }
     return call.calleeName ? this.idAt(this.callableIds, this.locateDotted(call.file, call.calleeName)) : undefined;
+  }
+
+  classifyCall(call: PythonCall): CallResolution | undefined {
+    if (this.callTargetId(call)) return "resolved";
+    if (this.isRepositoryCall(call)) return "unresolved";
+    return this.mayCallRepository(call) ? "possible" : undefined;
+  }
+
+  // A declared name called on a value of unknown type, or bound by a wildcard or conflicting import.
+  private mayCallRepository(call: PythonCall): boolean {
+    if (!call.calleeName || !this.callableNames.has(unqualifiedName(call.calleeName))) return false;
+    const root = /^\(*([A-Za-z_]\w*)(?!\w*["'])/.exec(call.calleeName)?.[1];
+    if (!root || this.externalNames.has(locationKey(call.file, root))) return false;
+    return call.methodName !== undefined
+      || this.repositoryNames.has(locationKey(call.file, root))
+      || this.repositoryNames.has(locationKey(call.file, WILDCARD_IMPORT));
   }
 
   // True when the callee is reached through `self`/`cls` or named from the repository, so a missing edge is a gap.
@@ -230,6 +255,17 @@ export class PythonNameResolver {
   private idAt(ids: ReadonlyMap<string, string>, location: Location | undefined): string | undefined {
     return location?.name === undefined ? undefined : ids.get(locationKey(location.file, location.name));
   }
+}
+
+function unqualifiedName(name: string): string {
+  return name.slice(name.lastIndexOf(".") + 1);
+}
+
+// `import a.b` binds `a`. A name the file also imports from the repository stays out.
+function externalNameKeys(imp: PythonImport, repositoryNames: ReadonlySet<string>): readonly string[] {
+  return imp.names
+    .map((name) => locationKey(imp.file, name.alias ?? name.name.split(".")[0]!))
+    .filter((key) => !repositoryNames.has(key));
 }
 
 function locationKey(file: string, name: string): string {

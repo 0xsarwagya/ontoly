@@ -9,6 +9,7 @@ import {
   createEdgeId,
   createNodeId,
   createSyntaxEvidence,
+  type CallResolution,
   type CallSite,
   type EdgeEvidence,
   type JsonObject,
@@ -444,12 +445,13 @@ function addGoRelationships(
   const callSites: CallSite[] = [];
   for (const call of project.calls) {
     const targetId = resolveCallTarget(call, declarations);
-    if (isRepositoryCall(call, declarations)) {
+    const resolution = classifyCall(call, declarations);
+    if (resolution) {
       callSites.push({
         file: call.file,
         line: call.span.startLine,
         callee: call.calleeName ?? call.expression,
-        isResolved: targetId !== undefined,
+        resolution,
       });
     }
     if (!targetId) continue;
@@ -506,6 +508,7 @@ interface GoDeclarationIndex {
   readonly importedPackagePaths: ReadonlyMap<string, string>;
   readonly declaredFunctionKeys: ReadonlySet<string>;
   readonly declaredMethodKeys: ReadonlySet<string>;
+  readonly declaredMethodNames: ReadonlySet<string>;
   readonly modulePaths: readonly string[];
 }
 
@@ -527,6 +530,7 @@ function indexGoDeclarations(project: GoProject): GoDeclarationIndex {
     importedPackagePaths: new Map(project.imports.map((imp) => [`${imp.file}\0${importedPackageName(imp)}`, imp.path])),
     declaredFunctionKeys: new Set(project.functions.map((func) => packageKey(func.file, func.name))),
     declaredMethodKeys: new Set(project.methods.map((method) => packageKey(method.file, methodName(method)))),
+    declaredMethodNames: new Set(project.methods.map(methodName)),
     modulePaths: project.modulePaths,
   };
 }
@@ -572,6 +576,24 @@ function resolveCallTarget(call: GoCall, declarations: GoDeclarationIndex): stri
   return call.calleeName ? declarations.functionIds.get(packageKey(call.file, call.calleeName)) : undefined;
 }
 
+function classifyCall(call: GoCall, declarations: GoDeclarationIndex): CallResolution | undefined {
+  if (resolveCallTarget(call, declarations)) return "resolved";
+  if (isRepositoryCall(call, declarations)) return "unresolved";
+  return mayCallRepositoryMethod(call, declarations) ? "possible" : undefined;
+}
+
+// A method the repository declares, called on a value of unknown type that does not start at an outside package.
+function mayCallRepositoryMethod(call: GoCall, declarations: GoDeclarationIndex): boolean {
+  if (!call.receiverName || !call.methodName || !declarations.declaredMethodNames.has(call.methodName)) return false;
+  const receiverRoot = /^[(*&]*(\w+)/.exec(call.receiverName)?.[1];
+  const importPath = declarations.importedPackagePaths.get(`${call.file}\0${receiverRoot}`);
+  return importPath === undefined || isRepositoryImport(importPath, declarations);
+}
+
+function isRepositoryImport(importPath: string, declarations: GoDeclarationIndex): boolean {
+  return declarations.modulePaths.some((modulePath) => isWithinModule(importPath, modulePath));
+}
+
 // Counts calls that resolve, name a function or method declared in their package, or call a repository package.
 function isRepositoryCall(call: GoCall, declarations: GoDeclarationIndex): boolean {
   if (resolveCallTarget(call, declarations)) return true;
@@ -579,7 +601,7 @@ function isRepositoryCall(call: GoCall, declarations: GoDeclarationIndex): boole
     const importPath = declarations.importedPackagePaths.get(`${call.file}\0${call.receiverName}`);
     return importPath === undefined
       ? declarations.declaredMethodKeys.has(packageKey(call.file, call.methodName))
-      : declarations.modulePaths.some((modulePath) => isWithinModule(importPath, modulePath));
+      : isRepositoryImport(importPath, declarations);
   }
   return call.calleeName !== undefined && declarations.declaredFunctionKeys.has(packageKey(call.file, call.calleeName));
 }

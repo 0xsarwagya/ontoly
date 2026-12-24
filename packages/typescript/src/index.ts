@@ -9,6 +9,8 @@ import {
   normalizePath,
   stableHash,
   stableStringify,
+  findCalledName,
+  type CallResolution,
   type CallSite,
   type DiagnosticSeverity,
   type JsonObject,
@@ -338,6 +340,8 @@ interface AnalyzerContext {
   readonly exports: TypeScriptExport[];
   readonly calls: TypeScriptCall[];
   readonly callSites: Map<ts.CallExpression, CallSite>;
+  readonly callableNames: Set<string>;
+  readonly workspacePackages: ReadonlySet<string>;
   readonly decorators: TypeScriptDecorator[];
   readonly types: TypeScriptTypeReference[];
   readonly heritage: TypeScriptHeritage[];
@@ -510,6 +514,8 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
   const projectMethodsByQualifiedName = new Map<string, string>();
   const declarationIds = new Map<ts.Node, string>();
   const contexts: AnalyzerContext[] = [];
+  const callableNames = new Set<string>();
+  const workspacePackages = findWorkspacePackages(root, relativeFiles, input.host ?? ts.sys);
   const filesModel: TypeScriptSourceFile[] = [];
   const resolveTsConfig = input.host ? undefined : createTsConfigResolver(root, program.getCompilerOptions());
 
@@ -549,6 +555,8 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
       exports: [],
       calls: [],
       callSites: new Map(),
+      callableNames,
+      workspacePackages,
       decorators: [],
       types: [],
       heritage: [],
@@ -617,6 +625,12 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
     collectDeclarationSemantics(context);
   }
 
+  for (const symbol of symbols.values()) {
+    if (symbol.kind === "Function" || symbol.kind === "Method") {
+      callableNames.add(unqualifiedName(symbol.name));
+    }
+  }
+
   for (const context of contexts) {
     collectCalls(context);
     collectModuleSemantics(context);
@@ -667,6 +681,30 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
       deterministicHash: stableHash(stableStringify({ ...project, metadata: undefined })),
     },
   };
+}
+
+// The names in the package.json files above the analyzed files.
+function findWorkspacePackages(
+  root: string,
+  relativeFiles: ReadonlySet<string>,
+  host: Pick<ts.CompilerHost, "readFile">,
+): ReadonlySet<string> {
+  const directories = new Set<string>();
+
+  for (const file of relativeFiles) {
+    let directory = dirname(file);
+
+    while (!directories.has(directory)) {
+      directories.add(directory);
+      directory = dirname(directory);
+    }
+  }
+
+  const names = [...directories].map((directory) => {
+    const manifestPath = join(root, directory, "package.json");
+    return ts.readConfigFile(manifestPath, (path) => host.readFile(path)).config?.name as unknown;
+  });
+  return new Set(names.filter((name) => typeof name === "string"));
 }
 
 /** Releases resident TypeScript builders, primarily for tests and constrained runners. */
@@ -2026,7 +2064,7 @@ function collectExecutableFacts(
       const targetId = resolveCallTarget(context, node.expression, scopedVariableTypes);
       const call = callModel(context, ownerId, node, targetId);
       context.calls.push(call);
-      recordRepositoryCallSite(context, node, call);
+      recordCallSite(context, node, call);
     }
 
     if (ts.isThrowStatement(node) && node.expression) {
@@ -2071,14 +2109,57 @@ function collectExecutableFacts(
 
 // A call counts when it reaches a repository declaration, or when its callee is rooted at `this`/`super` or a
 // name bound in the repository and the checker binds it to a repository file.
-function recordRepositoryCallSite(context: AnalyzerContext, node: ts.CallExpression, call: TypeScriptCall): void {
-  if (!callsRepositoryCode(context, node.expression, call.targetId)) {
-    return;
+function recordCallSite(context: AnalyzerContext, node: ts.CallExpression, call: TypeScriptCall): void {
+  const wasResolved = context.callSites.get(node)?.resolution === "resolved";
+  const resolution = wasResolved ? "resolved" : classifyCall(context, node.expression, call.targetId);
+
+  if (resolution) {
+    context.callSites.set(node, { file: call.file, line: call.span.startLine, callee: call.expression, resolution });
+  }
+}
+
+function classifyCall(
+  context: AnalyzerContext,
+  callee: ts.Expression,
+  targetId: string | undefined,
+): CallResolution | undefined {
+  if (callsRepositoryCode(context, callee, targetId)) {
+    return isRepositoryDeclaration(context, targetId) ? "resolved" : "unresolved";
   }
 
-  const wasResolved = context.callSites.get(node)?.isResolved === true;
-  const isResolved = wasResolved || isRepositoryDeclaration(context, call.targetId);
-  context.callSites.set(node, { file: call.file, line: call.span.startLine, callee: call.expression, isResolved });
+  const calledName = findCalledName(callee.getText(context.sourceFile));
+
+  if (!calledName || !context.callableNames.has(calledName)) {
+    return undefined;
+  }
+
+  if (targetId) {
+    return classifyPackageCall(context, targetId.slice("pkg:".length));
+  }
+
+  return mayReachRepositoryCallable(context, callee) ? "possible" : undefined;
+}
+
+// A workspace package is repository code. `@/x`, `~/x` and `#x` are path aliases that did not resolve.
+function classifyPackageCall(context: AnalyzerContext, packageName: string): CallResolution | undefined {
+  if (context.workspacePackages.has(packageName)) {
+    return "unresolved";
+  }
+
+  return /^(@\/|~|#)/.test(packageName) ? "possible" : undefined;
+}
+
+// The checker found no declaration, or one that holds whatever was assigned or destructured into it.
+function mayReachRepositoryCallable(context: AnalyzerContext, callee: ts.Expression): boolean {
+  const declarations = symbolForCallExpression(context, callee)?.declarations ?? [];
+
+  if (declarations.length === 0) {
+    return true;
+  }
+
+  return declarations.some((declaration) => ts.isIdentifier(callee)
+    ? ts.isBindingElement(declaration)
+    : context.projectFiles.has(toRelativePath(context.root, declaration.getSourceFile().fileName)));
 }
 
 function callsRepositoryCode(context: AnalyzerContext, callee: ts.Expression, targetId: string | undefined): boolean {

@@ -66,6 +66,12 @@ Return rich per-node reports.
 - `InspectClass` — class report: methods, fields, ancestors, descendants.
 - `InspectFunction` — function report: signature, callers, callees, span.
 
+The function, class and module reports, `FindDependents` and `ImpactAnalysis`
+carry `unresolvedCalls` for a function or method: calls with its name that have
+no edge. When there are any, the response confidence is `medium` at most, and an
+agent should search the source. `FindDeadCode` and `FindUnusedFeature` add
+`unresolvedCallCount` to a node that such a call may reach.
+
 ## Trace and impact capabilities
 
 - `TraceExecution` — walk `CALLS` / `INVOKES` edges from an entrypoint.

@@ -258,6 +258,37 @@ describe("Go call sites", () => {
       unresolved: [{ line: 12, callee: "store.Open" }],
     });
   });
+
+  it("lists a repository method called on a value from another package as possible", () => {
+    const sources: Record<string, string> = {
+      "go.mod": "module example.com/shop\n\ngo 1.22\n",
+      "cmd/main.go": [
+        "package main",
+        "",
+        "import (",
+        "\t\"os/exec\"",
+        "\t\"example.com/shop/store\"",
+        ")",
+        "",
+        "func main() {",
+        "\tshelf := store.Shelf{}",
+        "\tshelf.Restock()",
+        "\tshelf.Undeclared()",
+        "\texec.Command(\"ls\").Restock()",
+        "}",
+      ].join("\n"),
+      "store/store.go": "package store\n\ntype Shelf struct{}\n\nfunc (s Shelf) Restock() {}\n",
+    };
+    const project = analyzeGoProject({ root: "/test", files: ["cmd/main.go", "store/store.go"], sourceProvider: (file) => sources[file] });
+    const mainScript = generateGoCompilerArtifacts({ project }).symbols.find((symbol) => symbol.file === "cmd/main.go" && symbol.kind === "Script");
+
+    expect(mainScript?.metadata?.callSites).toEqual({
+      candidates: 0,
+      resolved: 0,
+      unresolved: [],
+      possible: [{ line: 10, callee: "shelf.Restock" }],
+    });
+  });
 });
 
 describe("Go framework detection", () => {

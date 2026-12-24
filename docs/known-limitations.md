@@ -23,6 +23,20 @@ where the graph ends.
   are not modelled automatically — each language frontend produces its own
   subgraph.
 
+## Unresolved calls
+
+- A call without a `CALLS` edge is missing from callers, dependents, impact and
+  traces. Common causes are a Go call into another package, a TypeScript call
+  that stops at a workspace package, and a receiver of unknown type.
+- `query callers`, `query dependents`, `query related`, `query impact`,
+  `inspect`, `impact` and their MCP counterparts report the unresolved calls
+  that share the target's name. The match is by name, so common names such as
+  `get` match calls to other functions too.
+- Only direct calls to the target are checked, not calls to its callers. Import
+  aliases (`import { load as read }`), functions passed as values and
+  reflection leave no name to match, so an empty result never proves that a
+  function is unused.
+
 ## Framework support
 
 - Every shipped framework analyzer performs complete semantic extraction —
