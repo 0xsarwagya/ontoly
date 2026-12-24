@@ -1,5 +1,7 @@
 import { isSatisfiedBy, type DependencyCandidate } from "./dependency-specs";
 
+const LOCAL_SPEC_PATTERN = /^(?:workspace|file|link|portal):/;
+
 /** An entry a workspace root replaces dependencies with, such as `["parent>name@^1", "file:./fork"]`. */
 export type DependencyOverride = readonly [selector: string, spec: string];
 
@@ -24,7 +26,7 @@ export function isReplaced(
   const selectorPattern = createSelectorPattern(candidate.name);
   return overrides
     .filter(([selector]) => selectorPattern.test(selector))
-    .some(([, spec]) => !spec.startsWith("workspace:") || !isSatisfiedBy({ spec, directory: rootDirectory }, candidate));
+    .some(([, spec]) => !LOCAL_SPEC_PATTERN.test(spec) || !isSatisfiedBy({ spec, directory: rootDirectory }, candidate));
 }
 
 // npm nests the overrides below a package, where `.` is the package itself.
@@ -40,7 +42,8 @@ function flattenOverrides(entries: unknown, parent = ""): readonly DependencyOve
 }
 
 // Matches `name`, `name@range`, `parent>name`, `parent/name` and `**/name`, but not `@scope/name` or `name>child`.
+// As in pnpm, a `>` after a space, `|` or `@` belongs to the range.
 function createSelectorPattern(name: string): RegExp {
   const escapedName = name.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
-  return new RegExp(`(?:^|[/>])(?<!@[^/@>]+/)${escapedName}(?:@[<>=]*[^>]*)?$`);
+  return new RegExp(`(?:^|[/>])(?<!@[^/@>]+/)${escapedName}(?:@(?:[^>]|(?<=[ |@])>)*)?$`);
 }

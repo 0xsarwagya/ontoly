@@ -89,10 +89,10 @@ function listPnpmPatterns(yaml: string): readonly string[] {
 function readYamlSection(yaml: string, key: string): string {
   const start = new RegExp(`^(['"]?)${key}\\1[ \\t]*:`, "m").exec(yaml);
   const [section = ""] = start ? yaml.slice(start.index + start[0].length).split(/\r?\n(?=[^\s#-])/) : [];
-  return section;
+  return section.replace(/(^|[ \t])#.*$/gm, "$1");
 }
 
 function parseYamlText(item: string): string {
   const quoted = /^\s*(['"])(.*?)\1/.exec(item)?.[2];
-  return quoted ?? item.replace(/(^|\s)#.*$/, "").trim();
+  return quoted ?? item.trim();
 }

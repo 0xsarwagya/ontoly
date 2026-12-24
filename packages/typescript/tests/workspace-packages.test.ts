@@ -238,6 +238,12 @@ describe("workspace package entries", () => {
       "ui",
     ],
     [
+      "a source condition when another names a missing file",
+      ["src/index.ts", "src/real.ts"],
+      { exports: { source: { browser: "./src/gone.ts", default: "./src/real.ts" }, default: "./dist/index.js" } },
+      "ui",
+    ],
+    [
       "the plain source when one bundle has its own",
       ["src/index.ts", "src/index.esm.ts"],
       { main: "dist/index.cjs.js", module: "dist/index.esm.js" },
@@ -303,12 +309,13 @@ describe("workspace members", () => {
     ["resolutions", { "package.json": { ...ROOT_MANIFEST, resolutions: { "**/ui": "1.0.0" } } }],
     ["an override of one version", { "package.json": { ...ROOT_MANIFEST, pnpm: { overrides: { "app@2>ui@>=2.0.0": "1.0.0" } } } }],
     ["pnpm-workspace.yaml", { "pnpm-workspace.yaml": "packages:\n  - packages/*\noverrides:\n  'ui@>=1 <3': link:./vendor/ui\n" }],
+    ["an override of a bounded version", { "package.json": { ...ROOT_MANIFEST, pnpm: { overrides: { "ui@<3 >1": "1.0.0" } } } }],
     ["an inline pnpm-workspace.yaml map", { "pnpm-workspace.yaml": "packages: [packages/*]\noverrides: { x: 1.0.0, 'ui': 1.0.0 }\n" }],
   ])("give way to another package named in %s", (_case, manifests) => {
     expect(findEntry("packages/ui", "ui", manifests)).toBeUndefined();
   });
 
-  it.each([{ ui: "workspace:*" }, { "@acme/ui": "1.0.0" }, { "ui>react": "1.0.0" }, { "ui@2>react": "1.0.0" }])(
+  it.each([{ ui: "workspace:*" }, { ui: "link:./packages/ui" }, { ui: "file:packages/ui" }, { "@acme/ui": "1.0.0" }, { "ui>react": "1.0.0" }, { "ui@2>react": "1.0.0" }])(
     "keep their name with the overrides %o",
     (overrides) => {
       expect(findEntry("packages/ui", "ui", { "package.json": { ...ROOT_MANIFEST, pnpm: { overrides } } })).toBe("packages/ui/index.ts");
@@ -354,6 +361,16 @@ describe("a declared dependency on a workspace member", () => {
     "file:../../vendor/ui", "link:../../vendor/ui", "file:../ui.tgz",
   ])("may mean another package with %s", (spec) => {
     expect(findEntry(spec)).toBeUndefined();
+  });
+
+  it("ignores a commented catalog entry", () => {
+    const workspacePackages = createWorkspacePackages(["packages/ui/index.ts"], {
+      "pnpm-workspace.yaml": "packages: [packages/*]\ncatalog:\n  ui: ^1.0.0\n  # was {'ui': ^2.0.0}\n",
+      "packages/ui/package.json": { name: "ui", version: "2.9.0" },
+      "packages/app/package.json": { dependencies: { ui: "catalog:" } },
+    });
+
+    expect(workspacePackages.findEntry("ui", IMPORTER)).toBeUndefined();
   });
 
   it("means the member when only peerDependencies names it", () => {

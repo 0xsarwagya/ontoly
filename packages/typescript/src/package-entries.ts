@@ -57,9 +57,8 @@ function listTargetSources(target: EntryTarget, subpath: string, findSource: Fin
     .filter(({ condition }) => condition === SOURCE_CONDITION)
     .flatMap((branch) => listTargetPaths(branch.target))
     .filter(isCode)
-    .map((path) => findExactSources(path, findSource))
-    .filter((sources) => sources.length > 0);
-  return declaredSources.length > 0
+    .map((path) => findExactSources(path, findSource));
+  return declaredSources.some((sources) => sources.length > 0)
     ? declaredSources
     : target
       .filter(({ condition }) => condition !== SOURCE_CONDITION)
