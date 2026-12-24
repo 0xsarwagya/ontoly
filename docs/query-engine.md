@@ -54,6 +54,13 @@ Traversal supports breadth-first and depth-first order, relationship
 constraints, node kind constraints, maximum depth, predicates, visitors, and
 cycle-safe visited-node tracking.
 
+## Unresolved Calls
+
+- `unresolvedCallsTo(nodeId)` lists the calls without an edge whose name matches
+  the function or method, source files before tests.
+- `createUnresolvedCallReport(query, node)` turns them into the
+  `unresolvedCalls` object that the CLI and MCP print.
+
 ## Graph Algorithms
 
 - `hasCycle()`

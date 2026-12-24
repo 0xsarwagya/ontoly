@@ -31,6 +31,12 @@ const SOURCES: Readonly<Record<string, string>> = {
     "export const client = new Client();",
     "export const limits = { read: () => 1 };",
   ].join("\n"),
+  "packages/storage/package.json": JSON.stringify({
+    name: "@acme/storage",
+    exports: { browser: "./dist/browser.js", default: "./dist/node.js" },
+  }),
+  "packages/storage/src/browser.ts": "export function save(): void {}",
+  "packages/storage/src/node.ts": "export function save(): void {}",
   "libs/legacy/package.json": JSON.stringify({ name: "@acme/legacy", main: "build/main/index.js" }),
   "libs/legacy/src/index.ts": "export function migrate(): void {}",
   "libs/other/src/client.ts": "export class Client { static create(): void {} }",
@@ -40,6 +46,7 @@ const SOURCES: Readonly<Record<string, string>> = {
     "import { isPrivateAddress } from '@acme/shared/utils/net';",
     "import { hidden } from '@acme/shared/utils/steps';",
     "import { migrate } from '@acme/legacy';",
+    "import { save } from '@acme/storage';",
     "import { parse } from 'external';",
     "export function run(): void {",
     "  isActionStep('action');",
@@ -48,6 +55,7 @@ const SOURCES: Readonly<Record<string, string>> = {
     "  isPrivateAddress();",
     "  hidden();",
     "  migrate();",
+    "  save();",
     "  parse();",
     "  SharedClient.create();",
     "  client.send();",
@@ -91,6 +99,12 @@ describe("calls into workspace packages that are not built", () => {
     ["a built-in method on a returned value", "client.send().trim", undefined],
   ])("resolves a call through %s", (_case, expression, targetId) => {
     expect(project.calls.find((call) => call.file === APP_FILE && call.expression === expression)?.targetId).toBe(targetId);
+  });
+
+  it("counts only calls that stop at a workspace package as unresolved", () => {
+    const appModule = project.symbols.find((symbol) => symbol.kind === "Module" && symbol.file === APP_FILE);
+
+    expect(appModule?.metadata?.callSites).toMatchObject({ unresolved: [{ callee: "save" }] });
   });
 
   it("keeps the import itself on the package", () => {
