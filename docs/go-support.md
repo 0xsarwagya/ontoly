@@ -72,7 +72,9 @@ These calls get no edge:
 
 Calls that surely reach repository code without an edge, such as interface
 methods declared in the repository, are listed as unresolved in the file's
-`metadata.callSites`, which `ontoly coverage` adds up.
+`metadata.callSites`, which `ontoly coverage` adds up. Calls that may reach it,
+such as `closer.Close()` on an `io.Closer` when the repository declares a `Close`
+method, are listed there as possible and are not counted.
 
 ## Configuration
 

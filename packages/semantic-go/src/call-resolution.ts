@@ -32,6 +32,8 @@ export function createCallClassifier(
         return call.receiverName === undefined ? undefined : "unresolved";
       // An outside type can be an interface that a repository type implements, such as `io.Closer`.
       case "external":
+      // A field can hold a function or method of the repository.
+      case "field":
         return findPossibleCall(callIndex, call);
       case "unknown": {
         const isDeclaredNearby = call.methodName !== undefined && methodKeys.has(packageKey(call.file, call.methodName));

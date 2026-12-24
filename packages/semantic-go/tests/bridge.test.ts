@@ -341,7 +341,8 @@ describe("Go call sites", () => {
     ["http.Handler", "ServeHTTP(nil, nil)"],
     ["sort.Interface", "Swap(0, 1)"],
     ["error", "Error()"],
-  ])("lists a declared method called on an outside %s as possible", (type, call) => {
+    ["struct{ Run func() }", "Run()"],
+  ])("lists a declared name called on a value of type %s as possible", (type, call) => {
     const method = call.slice(0, call.indexOf("("));
     const artifacts = generateArtifacts({
       "own/own.go": `package own\n\ntype Own struct{}\n\nfunc (Own) ${method}() {}\n`,
