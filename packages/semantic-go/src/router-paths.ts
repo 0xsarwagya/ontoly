@@ -5,7 +5,7 @@ export interface GoPathText {
   readonly text: string;
   /** What comes before `text` and is only known at run time, with expressions in braces: `{config.RootPath}/v1`. */
   readonly unresolvedPrefix?: string | undefined;
-  /** What comes after `text` and is only known at run time. */
+  /** What comes after `text`, from the first part that is only known at run time: `{id}/files`. */
   readonly unresolvedSuffix?: string | undefined;
 }
 
@@ -77,19 +77,29 @@ export function isKnownPath(path: GoPathText): boolean {
 }
 
 export function combinePaths(left: GoPathText, right: GoPathText, joinPath: PathJoiner): GoPathText {
-  if (right.unresolvedPrefix !== undefined) return combineWithUnresolved(left, right, right.unresolvedPrefix);
-  if (left.unresolvedSuffix === undefined) {
-    return keepWholeSegments({ ...right, text: joinPath(left.text, right.text), unresolvedPrefix: left.unresolvedPrefix });
+  if (left.unresolvedSuffix !== undefined) return extendSuffix(left, left.unresolvedSuffix, right, joinPath);
+  if (right.unresolvedPrefix !== undefined) {
+    return left.text === ""
+      ? { ...right, unresolvedPrefix: `${left.unresolvedPrefix ?? ""}${right.unresolvedPrefix}` }
+      : { ...left, unresolvedSuffix: writePath(right) };
   }
-  const addsNothing = right.unresolvedSuffix === undefined && joinPath("/parent", right.text) === "/parent";
-  return addsNothing ? left : keepWholeSegments({ ...right, unresolvedPrefix: writePath(left) });
+  // An unknown group serves an empty path at its own.
+  if (left.unresolvedPrefix !== undefined && left.text === "" && right.text === "") return { ...left, ...right };
+  return keepWholeSegments({ ...right, text: joinPath(left.text, right.text), unresolvedPrefix: left.unresolvedPrefix });
 }
 
-function combineWithUnresolved(left: GoPathText, right: GoPathText, unresolvedPrefix: string): GoPathText {
-  const endsUnresolved = right.text === "" && left.text !== "";
-  return endsUnresolved
-    ? { ...left, unresolvedSuffix: `${left.unresolvedSuffix ?? ""}${writePath(right)}` }
-    : { ...right, unresolvedPrefix: `${writePath(left)}${unresolvedPrefix}` };
+function extendSuffix(left: GoPathText, suffix: string, right: GoPathText, joinPath: PathJoiner): GoPathText {
+  const joined = joinPath(`${left.text}${suffix}`, writePath(right));
+  const suffixStart = joined.indexOf(suffix);
+  return suffixStart === -1
+    ? { ...left, unresolvedSuffix: `${suffix}${writePath(right)}` }
+    : { ...left, text: joined.slice(0, suffixStart), unresolvedSuffix: joined.slice(suffixStart) };
+}
+
+/** Without text of its own, a path is unknown from its start: `{config.RootPath}`. */
+export function nameUnknownPath(path: GoPathText): GoPathText {
+  const hasText = path.text !== "" && path.text !== "/";
+  return hasText || path.unresolvedPrefix === undefined ? path : { text: "", unresolvedSuffix: writePath(path) };
 }
 
 /** The whole path, with the parts that are only known at run time in braces. */

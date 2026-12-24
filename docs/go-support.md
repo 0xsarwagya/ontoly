@@ -110,8 +110,12 @@ known, and its metadata names the rest in braces:
 
 - `router.Group(config.RootPath).GET("/users", list)` is `GET:/users` with
   `metadata.unresolvedPrefix` `{config.RootPath}`.
-- `router.GET("/files/"+name, show)` is `GET:/files/` with
-  `metadata.unresolvedSuffix` `{name}`.
+- `router.GET("/files/"+name, show)` is `GET:/files/{name}` with
+  `metadata.unresolvedSuffix` `{name}`: everything from the first unknown part on.
+- `router.GET(entry.path, show)` is `GET:{entry.path}`, as nothing of it is known.
+
+A method of the repository named `GET` is not a route; the routes its body
+registers are.
 
 Constants, `path.Join` and `fmt.Sprintf` with known text are read. These are only
 known at run time:
@@ -122,8 +126,8 @@ known at run time:
   passed to code outside the repository, such as a decoder
 - a parameter without a caller in the repository
 
-If such a route would share its name with another route, its name contains the
-unknown part: `GET:{config.RootPath}/users`. Test files do not add prefixes to
+If a route with an unknown prefix would share its name with another route, its
+name contains the prefix: `GET:{config.RootPath}/users`. Test files do not add prefixes to
 production routes.
 
 Each analyzer registers deterministic facts through

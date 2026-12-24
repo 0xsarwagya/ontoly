@@ -1,7 +1,7 @@
-import { UNKNOWN_VALUE, type GoProject, type GoValueId } from "@0xsarwagya/ontoly-go";
+import { NIL_VALUE, UNKNOWN_VALUE, type GoProject, type GoValueId } from "@0xsarwagya/ontoly-go";
 import { isTestFile } from "./packages";
 import { GoPathReader } from "./path-reader";
-import type { GoResolver, GoType } from "./resolution";
+import { BUILTIN_PATH, type GoEntity, type GoResolver, type GoType } from "./resolution";
 import { combinePaths, findRouterFramework, type GoPathText, type GoRouterFramework } from "./router-paths";
 import {
   describeEntries,
@@ -20,6 +20,8 @@ const CHAINING_METHODS = new Set([
   "With", "Use", "GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS", "Get", "Post", "Put", "Delete", "Patch",
 ]);
 const MOUNTING_METHODS = new Set(["Mount", "Use"]);
+/** What a call resolves to when its receiver may hold a router that was not traced. */
+const UNTRACED_CALLEES = new Set<GoEntity["kind"]>(["interfaceMethod", "undecided", "unknown"]);
 
 /** One router made at run time. A constructor call in a function makes one for each call of that function. */
 interface RouterInstance {
@@ -99,15 +101,25 @@ class RouterScope {
     const path = this.#tracer.findArgument(callIndex, 0);
     if (router === undefined || path === undefined) return [];
 
+    const callee = this.#resolver.resolveCallee(callIndex);
+    // The routes of a wrapper are those its body registers.
+    if (findFunctionDeclaration(callee)) return [];
+
     this.#tracer.budget.restart();
-    // A method of the repository can register its path anywhere, whatever router its type embeds.
-    const isWrapper = findFunctionDeclaration(this.#resolver.resolveCallee(callIndex)) !== undefined;
-    const prefixes = isWrapper ? this.#nameUnresolved(router, NOT_ENTERED) : this.#readRouter(router, NOT_ENTERED, 0);
-    return prefixes.flatMap(({ entered, found: prefix }) => {
-      // Anything may have a method named `Get`; only a known router is worth following its path to every caller.
-      if (!prefix.framework && this.#tracer.findValue(path)?.kind !== "text") return [];
-      return this.#paths.read(path, entered, 0).map((outcome) => ({ prefix, path: outcome.found }));
-    });
+    const mayBeRouter = UNTRACED_CALLEES.has(callee.kind) && this.#mayPassHandler(callIndex);
+    return this.#readRouter(router, NOT_ENTERED, 0)
+      .filter(({ found }) => found.framework !== undefined || mayBeRouter)
+      .flatMap(({ entered, found: prefix }) =>
+        this.#paths.read(path, entered, 0).map((outcome) => ({ prefix, path: outcome.found })));
+  }
+
+  // `client.Post("/users", user)` sends a body where a router takes a function.
+  #mayPassHandler(callIndex: number): boolean {
+    const handler = this.#project.flow.calls[callIndex]?.arguments.at(-1);
+    if (handler === undefined || handler === NIL_VALUE) return false;
+    const type = this.#resolver.typeOf(this.#resolver.resolve(handler));
+    const isBuiltin = type.kind === "external" && type.path === BUILTIN_PATH;
+    return !isBuiltin && type.kind !== "map" && this.#resolver.findStruct(type) === undefined;
   }
 
   #findMounts(includesFile: (file: string) => boolean): ReadonlyMap<number, readonly Mount[]> {

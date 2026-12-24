@@ -79,6 +79,8 @@ export interface GoFieldValue {
 
 /** A composite literal that is not a list or a map. */
 export interface GoStructLiteral {
+  /** How many lists or maps deep in `structType` the struct is: 1 for `{1, 2}` in `Points{{1, 2}}`. */
+  readonly depth: number;
   readonly structType: GoTypeReference;
   readonly fields: readonly GoFieldValue[];
 }

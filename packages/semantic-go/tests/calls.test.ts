@@ -234,6 +234,7 @@ describe("Go calls in generated code", () => {
   it.each([
     ["a long chain", `(&builder{})${".Add()".repeat(DEPTH)}`, ["method:gen.go:builder.Add"]],
     ["nested arguments", `${"wrap(".repeat(DEPTH)}(&builder{}).Add()${")".repeat(DEPTH)}`, ["fn:gen.go:wrap", "method:gen.go:builder.Add"]],
+    ["nested literals", `_ = [][]any${"{".repeat(DEPTH)}(&builder{}).Add()${"}".repeat(DEPTH)}`, ["method:gen.go:builder.Add"]],
     ["nested blocks", `${"{\n".repeat(DEPTH)}(&builder{}).Add()\n${"}\n".repeat(DEPTH)}`, ["method:gen.go:builder.Add"]],
   ])("reads %s", (_, body, targets) => {
     const calls = listCalls(generateArtifacts({ "gen.go": `${BUILDER}\nfunc build() {\n${body}\n}\n` }));

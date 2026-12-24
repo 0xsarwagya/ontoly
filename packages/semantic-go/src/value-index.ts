@@ -149,9 +149,11 @@ export class GoValueIndex {
     }
   }
 
-  #indexLiteral({ structType, fields }: GoStructLiteral): void {
+  #indexLiteral({ structType, depth, fields }: GoStructLiteral): void {
     if (!this.#includesFile(structType.file)) return;
-    const struct = this.#resolver.findStruct(this.#resolver.resolveType(structType));
+    let type: GoType | undefined = this.#resolver.resolveType(structType);
+    for (let level = 0; level < depth && type; level += 1) type = this.#resolver.findElementType(type);
+    const struct = type && this.#resolver.findStruct(type);
     if (!struct) return;
     this.#literalCounts.set(struct.structId, (this.#literalCounts.get(struct.structId) ?? 0) + 1);
     fields.forEach(({ name, value }, position) => {

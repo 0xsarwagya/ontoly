@@ -10,7 +10,7 @@ export interface Outcome<T> {
 }
 
 /** More ways to reach one value than this are not told apart. */
-const MAX_OUTCOMES = 256;
+export const MAX_OUTCOMES = 1_024;
 const MAX_PATH_LENGTH = 2_048;
 /** Values read for one route; only code that fans out again and again needs more. */
 const MAX_STEPS = 5_000;

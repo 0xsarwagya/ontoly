@@ -5,7 +5,7 @@ import type { GoResolver } from "./resolution";
 
 const INSTANTIATED_CALLEE = /^[\w.]+\[/;
 
-/** Tells which calls reach repository code; a call that surely does not, such as `fmt.Println()`, has no resolution. */
+/** Tells which calls reach repository code. One written on an outside package, such as `fmt.Println()`, has no resolution. */
 export function createCallClassifier(
   project: GoProject,
   resolver: GoResolver,
@@ -30,6 +30,9 @@ export function createCallClassifier(
       // A function held in another package's variable: `pkg.Handler()`.
       case "packageValue":
         return call.receiverName === undefined ? undefined : "unresolved";
+      // An outside type can be an interface that a repository type implements, such as `io.Closer`.
+      case "external":
+        return findPossibleCall(callIndex, call);
       case "unknown": {
         const isDeclaredNearby = call.methodName !== undefined && methodKeys.has(packageKey(call.file, call.methodName));
         return isDeclaredNearby ? "unresolved" : findPossibleCall(callIndex, call);

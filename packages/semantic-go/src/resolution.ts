@@ -15,7 +15,7 @@ import { GoPackageIndex, type GoDeclaration, type GoImportTarget, type GoPackage
 import { parseGoType, type GoFieldText } from "./type-text";
 
 const MAX_TYPE_HOPS = 16;
-const BUILTIN_PATH = "builtin";
+export const BUILTIN_PATH = "builtin";
 const BUILTIN_TYPES = new Set([
   "any", "bool", "byte", "comparable", "complex64", "complex128", "error", "float32", "float64", "int", "int8", "int16",
   "int32", "int64", "rune", "string", "uint", "uint8", "uint16", "uint32", "uint64", "uintptr",
@@ -89,19 +89,25 @@ export class GoResolver {
     return { ...shape, structId: shape.structId, name: type.kind === "named" ? type.name : "" };
   }
 
+  findElementType(type: GoType): GoType | undefined {
+    const underlying = this.#underlyingType(type);
+    const hasElements = underlying.kind === "list" || underlying.kind === "channel" || underlying.kind === "map";
+    return hasElements ? this.resolveType(underlying.element) : undefined;
+  }
+
   /** What the call calls. */
   resolveCallee(callIndex: number): GoEntity {
     return this.resolve(this.#project.flow.calls[callIndex]?.callee ?? UNKNOWN_VALUE);
   }
 
-  /** Whether a call is made on what another repository's package gives, as in `exec.Command("ls").Run()`. */
+  /** Whether a call is written on another repository's package, as in `exec.Command("ls").Run()`. */
   startsOutside(callIndex: number): boolean {
     let current = this.#project.flow.calls[callIndex]?.callee;
     while (current !== undefined) {
       const entity = this.resolve(current);
       if (entity.kind === "package") return entity.target.kind === "external";
-      const isVariable = this.#project.flow.values[current]?.kind === "variable";
-      current = isVariable ? undefined : this.#findOperand(current);
+      const kind = this.#project.flow.values[current]?.kind;
+      current = kind === "variable" || kind === "name" ? undefined : this.#findOperand(current);
     }
     return false;
   }
@@ -408,9 +414,8 @@ export class GoResolver {
     const operand = this.resolve(operandId);
     // `Func[T]` and `Type[T]` read as an index expression.
     if (operand.kind === "function" || operand.kind === "type" || operand.kind === "external") return operand;
-    const type = this.#underlyingType(this.typeOf(operand));
-    const hasElements = type.kind === "list" || type.kind === "channel" || type.kind === "map";
-    return hasElements ? { kind: "value", type: this.resolveType(type.element) } : UNKNOWN;
+    const elementType = this.findElementType(this.typeOf(operand));
+    return elementType ? { kind: "value", type: elementType } : UNKNOWN;
   }
 }
 

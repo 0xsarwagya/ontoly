@@ -72,14 +72,30 @@ describe("Go route paths known in part", () => {
   const withRoute = (route: string, declarations = "") =>
     `${GIN.replace(`import "`, `import (\n"fmt"\n"os"\n"path"\n"`).replace(`gin"\n`, `gin"\n)\n`)}\n${declarations}\n\nfunc main() {\nr := gin.New()\n${route}\n}\n`;
 
+  const DECLARATIONS = `var config struct{ Base string }
+
+var limit = 3
+
+var paths = []string{"/healthz", "/readyz"}
+
+type entry struct{ path string }
+
+var table = []entry{{"/a"}, {"/b"}}
+
+func build(name string) string { return strings.ToLower(name) }`;
+
   it.each([
-    ["ends in an unknown part", `r.GET("/users/"+os.Getenv("V"), list)`, ["GET:/users/", undefined, "{os.Getenv()}"]],
+    ["ends in an unknown part", `r.GET("/users/"+os.Getenv("V"), list)`, ["GET:/users/{os.Getenv()}", undefined, "{os.Getenv()}"]],
+    ["has an unknown part in the middle", `r.Group("/files/"+config.Base).GET("/x", list)`, ["GET:/files/{config.Base}/x", undefined, "{config.Base}/x"]],
     ["is formatted from known text", `r.GET(fmt.Sprintf("/orders/%s", "open"), list)`, ["GET:/orders/open", undefined, undefined]],
-    ["is formatted from an unknown number", `r.GET(fmt.Sprintf("/orders/%d", limit), list)`, ["GET:/orders/", undefined, "{limit}"]],
+    ["is formatted from an unknown number", `r.GET(fmt.Sprintf("/orders/%d", limit), list)`, ["GET:/orders/{limit}", undefined, "{limit}"]],
     ["is joined from segments", `r.GET(path.Join("/joined", "x"), list)`, ["GET:/joined/x", undefined, undefined]],
-    ["is only an unknown group's", `r.Group(config.Base).GET("", list)`, ["GET:/", "{config.Base}", undefined]],
+    ["is only an unknown group's", `r.Group(config.Base).GET("", list)`, ["GET:{config.Base}", undefined, "{config.Base}"]],
+    ["is an element of a list", `for _, p := range paths {\nr.GET(p, list)\n}`, ["GET:{paths}", undefined, "{paths}"]],
+    ["is a field in a table", `for _, row := range table {\nr.GET(row.path, list)\n}`, ["GET:{row.path}", undefined, "{row.path}"]],
+    ["is built by a function", `r.Group("/api").GET(build("x"), list)`, ["GET:/api{build()}", undefined, "{build()}"]],
   ])("keep a route whose path %s", (_, route, expected) => {
-    expect(describeRoutes(withRoute(route, "var config struct{ Base string }\n\nvar limit = 3"))).toEqual([expected]);
+    expect(describeRoutes(withRoute(route, DECLARATIONS))).toEqual([expected]);
   });
 
   it("keep a function's caller for a path that uses its parameter twice", () => {
@@ -106,6 +122,13 @@ describe("Go prefixes that can change at run time", () => {
     expect(describeRoutes(source)).toEqual([["GET:/users", unresolvedPrefix, undefined]]);
   });
 
+  it("are not certain when the elements of a named list set them", () => {
+    const source = `${GIN}\ntype entry struct{ base string }\n\ntype entries []entry\n\nvar table = entries{{"/a"}, {"/b"}}\n
+      func main() {\nonly := entry{base: "/c"}\ngin.New().Group(only.base).GET("/users", list)\n}\n`;
+
+    expect(describeRoutes(source)).toEqual([["GET:/users", "{only.base}", undefined]]);
+  });
+
   it("are certain when one literal sets them", () => {
     const source = `${GIN}\n${CONFIG}\n\nfunc main() {\ncfg := config{Base: "/api"}\ngin.New().Group(cfg.Base).GET("/users", list)\n}\n`;
 
@@ -124,6 +147,32 @@ describe("Go routes that share a path", () => {
     const source = `${GIN}\nvar cfg struct{ Users, Orders string }\n\nfunc main() {\nr := gin.New()\nr.Group(cfg.Users).GET("/:id", list)\nr.Group(cfg.Orders).GET("/:id", list)\n}\n`;
 
     expect(routesOf(source)).toEqual(["GET:{cfg.Orders}/:id", "GET:{cfg.Users}/:id"]);
+  });
+});
+
+describe("Go calls that look like routes", () => {
+  it.each([
+    ["a wrapper", "type router struct{ engine *gin.Engine }\n\nfunc (r *router) GET(path string, f func()) { r.engine.GET(path, f) }",
+      `r := &router{engine: gin.New()}\nr.GET("/users", list)`, ["GET:/users"]],
+    ["a wrapper that adds a prefix", `type router struct{ *gin.Engine }\n\nfunc (r *router) GET(path string, f func()) { r.Engine.GET("/api"+path, f) }`,
+      `r := &router{gin.New()}\nr.GET("/users", list)`, ["GET:/api/users"]],
+    ["a client", "type client struct{}\n\nfunc (client) POST(path string, body any) {}",
+      `gin.New().POST("/users", list)\nvar c client\nc.POST("/users", nil)`, ["POST:/users"]],
+    ["a client behind an interface", "type client interface{ POST(path string, body any) }\n\ntype user struct{}",
+      `var c client\nc.POST("/users", nil)\nc.POST("/users", user{})\nc.POST("/users", "name")`, []],
+  ])("leave out those on %s", (_, declarations, body, routes) => {
+    expect(routesOf(`${GIN}\n${declarations}\n\nfunc main() {\n${body}\n}\n`)).toEqual(routes);
+  });
+});
+
+describe("Go routes on routers that cannot be traced", () => {
+  it.each([
+    ["a reassigned group", "", `r := gin.New()\ng := r.Group("/a")\ng = r.Group("/b")\ng.GET("/users/"+id, list)`, "{g}"],
+    ["an interface of the repository", "type routes interface{ GET(string, ...gin.HandlerFunc) }", `var r routes\nr.GET("/users/"+id, list)`, "{r}"],
+  ])("are kept for %s", (_, declarations, body, unresolvedPrefix) => {
+    const source = `${GIN}\n${declarations}\n\nfunc register(id string) {\n${body}\n}\n`;
+
+    expect(describeRoutes(source)).toEqual([["GET:/users/{id}", unresolvedPrefix, "{id}"]]);
   });
 });
 
@@ -147,6 +196,14 @@ describe("Go routers in code that fans out", () => {
     const source = `${GIN}\nfunc register0(g *gin.RouterGroup) { g.GET("/users", list) }\n\n${helpers}\nfunc main() { register${LEVELS}(gin.New().Group("/api")) }\n`;
 
     expect(routesOf(source)).toEqual(["GET:/api/users"]);
+  });
+
+  it("tell the callers of a helper apart, however many", () => {
+    const paths = Array.from({ length: 300 }, (_, index) => `/r${index}`);
+    const calls = paths.map((path) => `register("${path}")`).join("\n");
+    const source = `${GIN}\nvar r = gin.New()\n\nfunc register(path string) { r.GET(path, list) }\n\nfunc main() {\n${calls}\n}\n`;
+
+    expect(routesOf(source)).toHaveLength(paths.length);
   });
 
   it("give up on a router mounted in too many ways", () => {

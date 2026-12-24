@@ -41,6 +41,7 @@ import {
   FIBER_ROUTER,
   GIN_ROUTER,
   isKnownPath,
+  nameUnknownPath,
   type GoRouterFramework,
 } from "./router-paths";
 import { GoRouterTracer, type GoRegisteredRoute } from "./routers";
@@ -1199,9 +1200,9 @@ function goRouteFact(
   handlerId: string | undefined,
   origin: FactOrigin,
 ): RouteDeclaredFact {
-  const fullPath = combinePaths(prefix, path, framework.joinPath);
+  const fullPath = nameUnknownPath(combinePaths(prefix, path, framework.joinPath));
   const httpMethod = call.methodName?.toUpperCase() ?? "";
-  const routePath = fullPath.text || "/";
+  const routePath = `${fullPath.text}${fullPath.unresolvedSuffix ?? ""}` || "/";
   const routeName = `${httpMethod}:${routePath}`;
   return {
     ...origin,

@@ -313,24 +313,28 @@ export class GoBodyAnalyzer {
     return addValue(this.#context.flow, { kind: "typed", type: this.#typeReference(typeNode?.text ?? "", scope) });
   }
 
-  #visitLiteralBody(body: SyntaxNode | null, typeNode: SyntaxNode | null, scope: GoScope): void {
+  #visitLiteralBody(body: SyntaxNode | null, typeNode: SyntaxNode | null, scope: GoScope, depth = 0): void {
     const isList = typeNode !== null && LIST_TYPE_NODES.has(typeNode.type);
     const elementType = isList ? typeNode.childForFieldName("element") ?? typeNode.childForFieldName("value") : null;
+    const elementDepth = isList ? 0 : depth + 1;
     const fields = listNamed(body).map((element) => {
       const key = element.type === "keyed_element" ? element.childForFieldName("key") : null;
       // A bare identifier key is a field name far more often than a variable; neither holds a call.
       if (listNamed(key)[0]?.type !== "identifier") this.#visit(key, scope);
-      const value = this.#visitElement(key ? element.childForFieldName("value") : element, elementType, scope);
+      const value = this.#visitElement(key ? element.childForFieldName("value") : element, elementType ?? typeNode, scope, elementDepth);
       return { name: key?.text, value };
     });
-    if (!isList) this.#context.flow.structLiterals.push({ structType: this.#typeReference(typeNode?.text ?? "", scope), fields });
+    if (isList) return;
+    this.#context.flow.structLiterals.push({ structType: this.#typeReference(typeNode?.text ?? "", scope), depth, fields });
   }
 
   // The elements of a list or map literal may leave out their type: `[]Point{{1, 2}}`.
-  #visitElement(element: SyntaxNode | null, elementType: SyntaxNode | null, scope: GoScope): GoValueId {
+  #visitElement(element: SyntaxNode | null, typeNode: SyntaxNode | null, scope: GoScope, depth: number): GoValueId {
     const value = element?.type === "literal_element" ? listNamed(element)[0] : element;
-    if (value?.type !== "literal_value") return this.#visit(value, scope);
-    this.#visitLiteralBody(value, elementType, scope);
+    if (value?.type !== "literal_value" || this.#nesting >= MAX_NESTING) return this.#visit(value, scope);
+    this.#nesting += 1;
+    this.#visitLiteralBody(value, typeNode, scope, depth);
+    this.#nesting -= 1;
     return UNKNOWN_VALUE;
   }
 

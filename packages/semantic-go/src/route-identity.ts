@@ -1,10 +1,9 @@
 import { createNodeId, type JsonObject } from "@0xsarwagya/ontoly-core";
 import type { RouteDeclaredFact, SemanticFact } from "@0xsarwagya/ontoly-semantic";
-import { writePath } from "./router-paths";
 
 /**
- * Routes with one name are one route, unless they differ in a part that is only known at run time. The certain route
- * then keeps the name, and the others are named with that part: `GET:{config.Root}/users`.
+ * Routes with one name are one route, unless they differ in a prefix that is only known at run time. The certain route
+ * then keeps the name, and the others are named with that prefix: `GET:{config.Root}/users`.
  */
 export function separateUncertainRoutes(facts: readonly SemanticFact[]): readonly SemanticFact[] {
   const pathsByRoute = new Map<string, Set<string>>();
@@ -13,7 +12,7 @@ export function separateUncertainRoutes(facts: readonly SemanticFact[]): readonl
   }
   return facts.map((fact) => {
     const isShared = isRoute(fact) && (pathsByRoute.get(fact.routeId)?.size ?? 0) > 1;
-    return isShared && Object.keys(readUnresolvedParts(fact)).length > 0 ? nameWithWholePath(fact) : fact;
+    return isShared ? nameWithWholePath(fact) : fact;
   });
 }
 
@@ -31,8 +30,9 @@ function nameWithWholePath(fact: RouteDeclaredFact): RouteDeclaredFact {
   return { ...fact, name, routeId: createNodeId({ type: "Route", name }) };
 }
 
+// The path of a route already ends in its unresolved suffix.
 function writeWholePath(fact: RouteDeclaredFact): string {
-  return writePath({ text: fact.path, ...readUnresolvedParts(fact) });
+  return `${readUnresolvedParts(fact).unresolvedPrefix ?? ""}${fact.path}`;
 }
 
 function isRoute(fact: SemanticFact): fact is RouteDeclaredFact {

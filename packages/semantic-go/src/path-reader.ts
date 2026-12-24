@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import type { GoProject, GoValueId } from "@0xsarwagya/ontoly-go";
 import { combinePaths, isKnownPath, type GoPathText, type PathJoiner } from "./router-paths";
-import { OutcomeMemo, describeEntries, type EnteringCalls, type Outcome } from "./trace-outcomes";
+import { MAX_OUTCOMES, OutcomeMemo, describeEntries, type EnteringCalls, type Outcome } from "./trace-outcomes";
 import type { GoValueTracer } from "./value-tracer";
 
 type PathOutcomes = readonly Outcome<GoPathText>[];
@@ -85,7 +85,7 @@ export class GoPathReader {
 
   #readParts(parts: readonly PathPart[], entered: EnteringCalls, hops: number, joinPath: PathJoiner): PathOutcomes {
     const start: PathOutcomes = [{ entered, found: { text: "" } }];
-    return parts.reduce((outcomes, part) => outcomes.flatMap((left) => {
+    return parts.reduce((outcomes, part) => outcomes.length > MAX_OUTCOMES ? [] : outcomes.flatMap((left) => {
       const rights = typeof part === "number" ? this.read(part, left.entered, hops) : [{ entered: left.entered, found: part }];
       return rights.map((right) => ({
         entered: right.entered,

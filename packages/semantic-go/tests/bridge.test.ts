@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { generateArtifacts } from "./project";
 import { analyzeGoProject } from "@0xsarwagya/ontoly-go";
 import type { GoProject } from "@0xsarwagya/ontoly-go";
 import {
@@ -333,6 +334,35 @@ describe("Go call sites", () => {
         { line: 12, callee: "Tidy" },
       ],
     });
+  });
+
+  it.each([
+    ["io.Closer", "Close()"],
+    ["http.Handler", "ServeHTTP(nil, nil)"],
+    ["sort.Interface", "Swap(0, 1)"],
+    ["error", "Error()"],
+  ])("lists a declared method called on an outside %s as possible", (type, call) => {
+    const method = call.slice(0, call.indexOf("("));
+    const artifacts = generateArtifacts({
+      "own/own.go": `package own\n\ntype Own struct{}\n\nfunc (Own) ${method}() {}\n`,
+      "use/use.go": `package use\n\nimport (\n"io"\n"net/http"\n"sort"\n)\n\nfunc use(it ${type}) { it.${call} }\n`,
+    });
+    const callSites = artifacts.symbols.find((symbol) => symbol.file === "use/use.go" && symbol.kind === "Script")?.metadata?.callSites;
+
+    expect(callSites).toEqual({ candidates: 0, resolved: 0, unresolved: [], possible: [{ line: 9, callee: `it.${method}` }] });
+  });
+
+  it.each([
+    ["itself", "var root = root.Child()"],
+    ["another that is made from it", "var root = other\nvar other = root"],
+  ])("ends for a variable made from %s", (_, declarations) => {
+    const artifacts = generateArtifacts({
+      "a.go": `package a\n\n${declarations}\n\nfunc use() { root.Run() }\n`,
+      "b/b.go": "package b\n\ntype T struct{}\n\nfunc (T) Run() {}\n",
+    });
+    const callSites = artifacts.symbols.find((symbol) => symbol.file === "a.go" && symbol.kind === "Script")?.metadata?.callSites;
+
+    expect(callSites).toMatchObject({ possible: [{ callee: "root.Run" }] });
   });
 });
 
