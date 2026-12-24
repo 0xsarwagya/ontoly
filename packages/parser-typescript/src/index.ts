@@ -33,6 +33,8 @@ export interface ParseTypeScriptFrontendInput {
   readonly files: readonly string[];
   readonly compilerOptions?: ts.CompilerOptions | undefined;
   readonly host?: ts.CompilerHost | undefined;
+  /** Keep the compiler program in memory for the next parse of the same files. */
+  readonly incremental?: boolean | undefined;
 }
 
 export interface TypeScriptFrontendResult {
@@ -87,6 +89,7 @@ export function createTypeScriptFrontendPass(
         files,
         compilerOptions: options.compilerOptions,
         host,
+        incremental: context.invocation.mode === "watch",
       });
       const symbols = result.symbols.map((symbol) => ({
         ...symbol,
@@ -128,6 +131,7 @@ export function parseTypeScriptFrontend(
     files: input.files,
     compilerOptions: input.compilerOptions,
     host: input.host,
+    incremental: input.incremental,
   });
   const artifacts = generateCompilerArtifacts({
     project: semanticModel,

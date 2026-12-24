@@ -5,6 +5,7 @@ import {
   createNodeId,
   createSoftwareGraph,
   stableHash,
+  stableHashValue,
   stableStringify,
 } from "../src/index";
 
@@ -12,6 +13,18 @@ const EDGES_THAT_COLLIDED_IN_32_BITS = [
   { type: "CALLS", from: "fn:src/caller547101.ts:run", to: "fn:src/target.ts:handle" },
   { type: "CALLS", from: "fn:src/caller1001400.ts:run", to: "fn:src/target.ts:handle" },
 ] as const;
+
+describe("stable hash of a value", () => {
+  it.each([
+    ["a primitive", "text"],
+    ["an empty object", {}],
+    ["nested arrays and objects", { b: [1, { d: [2, [3, { e: null }]], c: "x" }], a: { z: { y: { x: 1 } }, w: [] } }],
+    ["undefined members", { a: undefined, b: [undefined, 1], c: { d: undefined, e: 2 } }],
+    ["text outside ASCII", ["é", "\u{1F600}", "\n"]],
+  ])("matches the hash of the whole document for %s", (_case, value) => {
+    expect(stableHashValue(value)).toBe(stableHash(stableStringify(value)));
+  });
+});
 
 describe("software graph core", () => {
   it("creates stable IDs and deterministic graph hashes", () => {

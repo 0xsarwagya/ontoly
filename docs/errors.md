@@ -21,6 +21,9 @@ docs/getting-started/query-the-graph
 - `ONTOLY0002` missing command help
 - `ONTOLY1000` user input and command arguments
 - `ONTOLY2000` repository and validation infrastructure
+- `ONTOLY4001` graph compilation failed
+- `ONTOLY4002` the repository needs more memory than the machine has
+- `ONTOLY4003` the build ran out of memory
 
 ## JSON Logs
 

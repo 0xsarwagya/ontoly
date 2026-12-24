@@ -2,6 +2,12 @@
 
 All notable Ontoly changes are tracked here.
 
+## Unreleased
+
+### Fixed
+
+- **Large repositories build without extra settings.** `ontoly build .` ran out of memory on a 13,652-file monorepo with Node's default heap. A build no longer keeps the TypeScript program in memory after analysis, and hashes the graph without first turning it into one string. If the default heap could still be too small, the build restarts itself with a larger one, up to three quarters of the machine's memory. If the repository needs more than that, it stops before analysis with `ONTOLY4002` and the command to run. The graph is unchanged.
+
 ## 1.4.1
 
 ### Fixed

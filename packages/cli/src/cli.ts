@@ -138,6 +138,7 @@ import {
   type SkillValidationReport,
 } from "./skills";
 import { checkInstallDrift } from "./install-drift";
+import { formatHeapCommand, planBuildMemory, runWithHeap, type BuildMemoryPlan } from "./build-memory";
 import { createOntolyOutputBundle, type OntolyOutputBundle } from "./output";
 
 interface ParsedCli {
@@ -471,6 +472,52 @@ async function initCommand(cli: ParsedCli): Promise<void> {
 
 async function buildCommand(cli: ParsedCli): Promise<void> {
   const repository = await prepareRepository(cli);
+  const memoryPlan = await planBuildMemory(repository.root);
+
+  if (memoryPlan.kind === "current-heap") {
+    await buildRepository(cli, repository);
+    return;
+  }
+
+  await repository.cleanup();
+  await buildWithLargerHeap(cli, memoryPlan, repository);
+}
+
+async function buildWithLargerHeap(
+  cli: ParsedCli,
+  memoryPlan: Exclude<BuildMemoryPlan, { readonly kind: "current-heap" }>,
+  repository: PreparedRepository,
+): Promise<void> {
+  const isRootPrompted = repository.source.kind === "local" && repository.root !== rootFromCli(cli);
+  const cliArguments = isRootPrompted
+    ? [...process.argv.slice(2), "--root", repository.root]
+    : process.argv.slice(2);
+
+  if (memoryPlan.kind === "insufficient-memory") {
+    const { requiredHeapMb, machineMemoryMb } = memoryPlan;
+    throw new OntolyCliError({
+      code: "ONTOLY4002",
+      message: `This repository needs a Node.js heap of about ${requiredHeapMb} MB, too much for the ${machineMemoryMb} MB of memory available here.`,
+      suggestion: `Build on a machine with more memory, skip directories with \`exclude\` in ontoly.config.ts, or try anyway: ${formatHeapCommand(requiredHeapMb, cliArguments)}`,
+      docs: "docs/troubleshooting.md#a-build-runs-out-of-memory",
+    });
+  }
+
+  const result = await runWithHeap(memoryPlan.heapMb, cliArguments);
+
+  if (result.kind === "out-of-memory") {
+    throw new OntolyCliError({
+      code: "ONTOLY4003",
+      message: `The build ran out of memory with a Node.js heap of ${memoryPlan.heapMb} MB.`,
+      suggestion: `Try a larger heap: ${formatHeapCommand(memoryPlan.heapMb * 2, cliArguments)}`,
+      docs: "docs/troubleshooting.md#a-build-runs-out-of-memory",
+    });
+  }
+
+  process.exitCode = result.exitCode;
+}
+
+async function buildRepository(cli: ParsedCli, repository: PreparedRepository): Promise<void> {
   const outputDir = outputDirectoryForRepository(repository, flagString(cli, "output", "ontoly-output"));
   const writeCompilerArtifacts = !isOntolyOutputDirectory(outputDir);
   const isCompilerCacheEnabled = repository.source.kind === "local" && !flagBoolean(cli, "no-cache");
