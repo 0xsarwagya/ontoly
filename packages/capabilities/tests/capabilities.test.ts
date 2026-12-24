@@ -30,6 +30,9 @@ const EXPECTED_IMPLEMENTATION_PLAN_STAGES = [
   "plan",
 ] as const;
 
+const CANCEL_ID = "fn:src/cancel.ts:cancel";
+const CANCEL_CALL = "pipeline.cancel";
+const OTHER_CALL = "pipeline.start";
 const HUB_ID = "fn:src/hub.ts:assertStatus";
 const HUB_CALLER_COUNT = 40;
 const PER_NODE_EDGE_LIMIT = 32;
@@ -145,6 +148,41 @@ describe("semantic capability engine", () => {
       nodeLimit: 20,
       edgeLimit: 40,
     });
+  });
+
+  it("lowers the impact confidence when unresolved calls match the target", () => {
+    const [matched, unmatched] = [CANCEL_CALL, OTHER_CALL].map((callee) =>
+      createCapabilityEngine(unresolvedCallGraph(callee)).execute("ImpactAnalysis", { id: CANCEL_ID }));
+
+    expect(matched!.confidence.score).toBeLessThan(unmatched!.confidence.score);
+  });
+
+  it("names the unresolved calls in the impact summary", () => {
+    const result = createCapabilityEngine(unresolvedCallGraph(CANCEL_CALL)).execute("ImpactAnalysis", { id: CANCEL_ID });
+
+    expect(result.summary).toContain("1 unresolved call(s) named cancel are not counted.");
+  });
+
+  it("locates the unresolved calls in an impact diagnostic", () => {
+    const result = createCapabilityEngine(unresolvedCallGraph(CANCEL_CALL)).execute("ImpactAnalysis", { id: CANCEL_ID });
+
+    expect(result.diagnostics).toEqual([{
+      code: "CAPABILITY_UNRESOLVED_CALLS",
+      severity: "warning",
+      message: "1 unresolved call named cancel; search the source before relying on this. For example: src/api.ts:527.",
+    }]);
+  });
+
+  it("leaves the impact confidence and diagnostics alone when a caller is known and no unresolved call matches", () => {
+    const result = createCapabilityEngine(unresolvedCallGraph(OTHER_CALL)).execute("ImpactAnalysis", { id: CANCEL_ID });
+
+    expect([result.confidence.level, result.diagnostics]).toEqual(["high", []]);
+  });
+
+  it("marks dead-code candidates that an unresolved call may reach", () => {
+    const result = createCapabilityEngine(unresolvedCallGraph("pipeline.approve")).execute("DeadCode");
+
+    expect(result.statistics.possiblyCalled).toEqual([{ id: "fn:src/approve.ts:approve", unresolvedCallCount: 1 }]);
   });
 
   it("counts every caller of a hub and keeps walking past its per-node edge cap", () => {
@@ -717,6 +755,21 @@ function graph(): SoftwareGraph {
       edge("REFERENCES", "method:ImplementationPlanningService.createPlan", "model:ImplementationPlan"),
     ],
     fileCount: 20,
+  });
+}
+
+function unresolvedCallGraph(callee: string): SoftwareGraph {
+  const callSites = { candidates: 1, resolved: 0, unresolved: [{ line: 527, callee }] };
+
+  return createSoftwareGraph({
+    repository: { root: "/repo", name: "repo" },
+    nodes: [
+      { id: CANCEL_ID, type: "Function", name: "cancel", file: "src/cancel.ts", metadata: { language: "typescript" } },
+      { id: "fn:src/approve.ts:approve", type: "Function", name: "approve", file: "src/approve.ts", metadata: { language: "typescript" } },
+      { id: "mod:src/api.ts", type: "Module", name: "src/api.ts", file: "src/api.ts", metadata: { language: "typescript", callSites } },
+    ],
+    edges: [edge("CALLS", "fn:src/approve.ts:approve", CANCEL_ID)],
+    fileCount: 3,
   });
 }
 

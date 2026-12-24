@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createEdgeId, createSoftwareGraph } from "@0xsarwagya/ontoly-core";
+import { createEdgeId, createSoftwareGraph, type SoftwareGraphNode } from "@0xsarwagya/ontoly-core";
 import { createMcpRuntime, McpCapabilityError, MCP_CAPABILITIES } from "../src/index";
 
 describe("mcp capabilities", () => {
@@ -119,10 +119,45 @@ describe("mcp capabilities", () => {
   });
 });
 
-function graph() {
+describe("mcp unresolved calls", () => {
+  const runtime = createMcpRuntime(graph([
+    {
+      id: "mod:src/api.ts",
+      type: "Module",
+      name: "src/api.ts",
+      file: "src/api.ts",
+      metadata: { callSites: { candidates: 1, resolved: 0, unresolved: [{ line: 9, callee: "service.load" }, { line: 12, callee: "app.main" }] } },
+    },
+  ]));
+
+  it.each(["InspectFunction", "FindDependents"] as const)("reports matching calls from %s", (capability) => {
+    expect(runtime.execute({ capability, input: { id: "fn:src/service.ts:load" } })).toMatchObject({
+      result: { unresolvedCalls: { total: 1, sites: [{ file: "src/api.ts", line: 9 }] } },
+      confidence: { level: "medium" },
+    });
+  });
+
+  it("lowers the envelope confidence of an impact analysis with matching calls", () => {
+    expect(runtime.execute({ capability: "ImpactAnalysis", input: { id: "fn:src/service.ts:load" } }).confidence.level).toBe("medium");
+  });
+
+  it.each(["FindDeadCode", "FindUnusedFeature", "DeadCode"] as const)("lowers the envelope confidence of %s when nothing matches", (capability) => {
+    expect(createMcpRuntime(graph()).execute({ capability }).confidence.level).toBe("medium");
+  });
+
+  it("marks unused-code candidates that an unresolved call may reach", () => {
+    expect(runtime.execute({ capability: "FindDeadCode" }).result).toEqual([
+      expect.objectContaining({ id: "fn:src/index.ts:main", unresolvedCallCount: 1 }),
+      expect.objectContaining({ id: "fn:src/other.ts:main", unresolvedCallCount: 1 }),
+    ]);
+  });
+});
+
+function graph(extraNodes: readonly SoftwareGraphNode[] = []) {
   return createSoftwareGraph({
     repository: { root: "/repo", name: "repo" },
     nodes: [
+      ...extraNodes,
       { id: "fn:src/index.ts:main", type: "Function", name: "main", file: "src/index.ts" },
       { id: "fn:src/other.ts:main", type: "Function", name: "main", file: "src/other.ts" },
       { id: "fn:src/service.ts:load", type: "Function", name: "load", file: "src/service.ts" },
