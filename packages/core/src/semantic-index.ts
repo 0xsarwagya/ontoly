@@ -538,26 +538,53 @@ export function encodeSemanticIndex(index: SemanticIndex): unknown {
   };
 }
 
+// Decoded indexes whose postings all point at an entry, so validation needn't look each of them up again: a large
+// index holds millions of postings.
+const indexesWithKnownPostings = new WeakSet<SemanticIndex>();
+
 /** Reads an index parsed from disk: one written by encodeSemanticIndex, or an older one holding stable ids only. */
 export function decodeSemanticIndex(stored: unknown): SemanticIndex {
-  const index = stored as {
+  const { entryIds, entries, invertedIndex, vocabulary } = stored as {
     readonly entryIds: readonly string[];
-    readonly entries: readonly { readonly relationships: { neighborIds: readonly EntryRef[] } }[];
-    readonly invertedIndex: Record<string, readonly EntryRef[]>;
-    readonly vocabulary: readonly { nodeIds: readonly EntryRef[] }[];
+    readonly entries: readonly { readonly stableId: string; readonly relationships: { readonly neighborIds: EntryRef[] } }[];
+    readonly invertedIndex: Readonly<Record<string, EntryRef[]>>;
+    readonly vocabulary: readonly { readonly nodeIds: EntryRef[] }[];
   };
-  // An offset past the end decodes to an id with no entry, which validateSemanticIndex reports, so the index is rebuilt.
-  const id = (ref: EntryRef): string => (typeof ref === "number" ? index.entryIds[ref] ?? `#${ref}` : ref);
-  for (const entry of index.entries) {
-    entry.relationships.neighborIds = entry.relationships.neighborIds.map(id);
+  for (const entry of entries) {
+    replaceOffsets(entry.relationships.neighborIds, entryIds);
   }
-  for (const term of Object.keys(index.invertedIndex)) {
-    index.invertedIndex[term] = (index.invertedIndex[term] ?? []).map(id);
+  let hasKnownPostings = entries.length === entryIds.length
+    && entries.every((entry, offset) => entry.stableId === entryIds[offset]);
+  for (const refs of Object.values(invertedIndex)) {
+    const isEveryRefKnown = replaceOffsets(refs, entryIds);
+    hasKnownPostings &&= isEveryRefKnown;
   }
-  for (const term of index.vocabulary) {
-    term.nodeIds = term.nodeIds.map(id);
+  for (const term of vocabulary) {
+    replaceOffsets(term.nodeIds, entryIds);
   }
-  return stored as SemanticIndex;
+  const index = stored as SemanticIndex;
+  if (hasKnownPostings) {
+    indexesWithKnownPostings.add(index);
+  }
+  return index;
+}
+
+/**
+ * Turns offsets into stable ids in place, as a copy of millions of references costs more than the rest of decoding.
+ * Returns whether all were offsets of an entry. One past the end becomes an id with no entry, which
+ * validateSemanticIndex reports, so the index is rebuilt.
+ */
+function replaceOffsets(refs: EntryRef[], entryIds: readonly string[]): boolean {
+  let isEveryRefKnown = true;
+  for (let position = 0; position < refs.length; position += 1) {
+    const ref = refs[position];
+    const id = typeof ref === "number" ? entryIds[ref] : undefined;
+    isEveryRefKnown &&= id !== undefined;
+    if (typeof ref === "number") {
+      refs[position] = id ?? `#${ref}`;
+    }
+  }
+  return isEveryRefKnown;
 }
 
 export function validateSemanticIndex(index: SemanticIndex, graph?: SoftwareGraph): readonly string[] {
@@ -574,6 +601,9 @@ export function validateSemanticIndex(index: SemanticIndex, graph?: SoftwareGrap
       issues.push(`Duplicate semantic index entry ${entry.stableId}.`);
     }
     seen.add(entry.stableId);
+  }
+  if (indexesWithKnownPostings.has(index)) {
+    return issues.sort();
   }
   for (const [term, ids] of Object.entries(index.invertedIndex)) {
     for (const id of ids) {
@@ -1785,8 +1815,11 @@ function isGenericUtilityEntry(entry: SemanticIndexEntry): boolean {
 }
 
 function fuzzyEntryMatch(entry: SemanticIndexEntry, intent: NormalizedIntent): boolean {
-  const haystack = `${entry.stableId} ${entry.displayName} ${entry.aliases.join(" ")} ${entry.keywords.join(" ")}`.toLowerCase();
-  return intent.tokens.some((token) => haystack.includes(token));
+  const isMatch = (text: string): boolean => {
+    const lowerCaseText = text.toLowerCase();
+    return intent.tokens.some((token) => lowerCaseText.includes(token));
+  };
+  return isMatch(entry.stableId) || isMatch(entry.displayName) || entry.aliases.some(isMatch) || entry.keywords.some(isMatch);
 }
 
 function recommendCapability(

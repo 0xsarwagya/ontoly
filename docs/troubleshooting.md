@@ -30,10 +30,15 @@ Then trace the exact id or unique name.
 
 ## `ONTOLY1003 Ambiguous node`
 
-Use the stable id printed in the suggestion. Ambiguity is expected when multiple
-classes, methods, or functions share a name across files.
+Use one of the stable ids printed in the suggestion. Ambiguity is expected when
+multiple classes, methods, or functions share a name across files. When more than
+ten match, only the ten most likely are listed: use a qualified name such as
+`Class.method`, or `ontoly inspect <file>` to list the ids in one file.
 
-## No graph artifacts found
+## `ONTOLY2002 No Software Graph found`
+
+Read commands do not build a graph themselves. `ONTOLY2003` means that there is
+one but it cannot be read.
 
 Run:
 

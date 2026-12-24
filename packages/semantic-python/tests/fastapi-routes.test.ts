@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { analyzePythonProject } from "@0xsarwagya/ontoly-python";
+import { generatePythonCompilerArtifacts } from "@0xsarwagya/ontoly-semantic-python";
 import { compileSources, type CompiledSources } from "./compile-sources";
 
 const RECIPES_ROUTER = `
@@ -11,6 +13,29 @@ def list_recipes(): pass
 
 function routesOf(sources: Readonly<Record<string, string>>): readonly string[] {
   return compileSources(sources).routes;
+}
+
+// How often the analysis scans the project's mutations for a router subclass with this many routes.
+function countMutationReads(routeCount: number): number {
+  const routes = Array.from({ length: routeCount }, (_, index) => `@router.get("/${index}")\ndef route${index}(): pass\n`).join("");
+  const source = `
+from fastapi import APIRouter
+class Router(APIRouter):
+    def __init__(self, prefix="", **options):
+        super().__init__(prefix=prefix, **options)
+router = Router(prefix="/users")
+${routes}`;
+  const { mutations, ...rest } = analyzePythonProject({ root: "/test", files: ["app.py"], sourceProvider: () => source });
+  let readCount = 0;
+  const project = {
+    ...rest,
+    get mutations() {
+      readCount++;
+      return mutations;
+    },
+  };
+  generatePythonCompilerArtifacts({ project });
+  return readCount;
 }
 
 function partialPathsOf(compiled: CompiledSources): Readonly<Record<string, boolean>> {
@@ -382,20 +407,7 @@ def health(): pass
   });
 
   it("checks a router subclass once, not for every route", () => {
-    const MAX_MILLISECONDS = 6_000;
-    const routes = Array.from({ length: 600 }, (_, index) => `@router.get("/${index}")\ndef route${index}(): pass\n`).join("");
-    const calls = `def work(job):\n${"    job.run()\n".repeat(20_000)}`;
-    const started = performance.now();
-    routesOf({
-      "app.py": `
-from fastapi import APIRouter
-class Router(APIRouter):
-    def __init__(self, prefix="", **options):
-        super().__init__(prefix=prefix, **options)
-router = Router(prefix="/users")
-${routes}${calls}`,
-    });
-    expect(performance.now() - started).toBeLessThan(MAX_MILLISECONDS);
+    expect(countMutationReads(50)).toBe(countMutationReads(1));
   });
 
   it("does not take the methods of an HTTP client or a cache for routes", () => {
