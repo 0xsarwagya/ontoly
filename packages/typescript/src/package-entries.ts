@@ -5,7 +5,10 @@ const DEFAULT_MAIN = "index.js";
 const SOURCE_CONDITION = "source";
 const CODE_EXTENSION_PATTERN = /(\.d)?\.[cm]?[jt]sx?$/;
 const DECLARATION_PATTERN = /\.d\.[cm]?ts$/;
-const OUTPUT_DIRECTORIES: ReadonlySet<string> = new Set(["dist", "build", "lib", "out", "output"]);
+/** `dist`, or one directory per format: `dist-cjs`. */
+const OUTPUT_DIRECTORY_PATTERN = /^(?:dist|build|lib|out|output)(?:-(?:cjs|commonjs|es|es6|esm|types|umd))?$/;
+/** Bundlers add it to the name of the source: `index.esm.js`. */
+const BUNDLE_FORMAT_PATTERN = /(?:\.(?:cjs|esm|umd|min))+$/;
 const FORMAT_DIRECTORIES: ReadonlySet<string> = new Set([
   "cjs", "commonjs", "es", "es6", "esm", "main", "module", "types", "typings", "umd",
 ]);
@@ -21,10 +24,12 @@ export interface PackageManifest {
   readonly main?: unknown;
 }
 
-interface EntryTarget {
-  readonly path: string;
-  /** The manifest names it as the source instead of the built file. */
-  readonly isSource: boolean;
+/** What a condition or manifest field leads to: a file, or more conditions. */
+type EntryTarget = string | readonly EntryBranch[];
+
+interface EntryBranch {
+  readonly condition: string;
+  readonly target: EntryTarget;
 }
 
 /** Finds the source file with a path in the package, without its extension. */
@@ -36,22 +41,25 @@ export function findPackageEntry(
   subpath: string,
   findSource: FindSource,
 ): string | undefined {
-  const targets = listEntryTargets(manifest, subpath).filter(({ path }) => isCode(path));
-  const declaredSources = targets
-    .filter((target) => target.isSource)
-    .map((target) => findExactSources(target.path, findSource))
-    .filter((sources) => sources.length > 0);
+  return findSharedSource(listTargetSources(findEntryTarget(manifest, subpath), subpath, findSource));
+}
 
-  if (declaredSources.length > 0) {
-    return findSharedSource(declaredSources);
+/** The possible sources of each file `target` leads to. A `source` condition stands for the conditions beside it only. */
+function listTargetSources(target: EntryTarget, subpath: string, findSource: FindSource): readonly (readonly string[])[] {
+  if (typeof target === "string") {
+    const sources = isCode(target) ? findTargetSources(target, subpath, findSource) : [];
+    // A bundled declaration file often has no source of its own.
+    const canBeIgnored = !isCode(target) || (sources.length === 0 && DECLARATION_PATTERN.test(target));
+    return canBeIgnored ? [] : [sources];
   }
 
-  const sources = targets
-    .filter((target) => !target.isSource)
-    .map(({ path }) => ({ path, files: findTargetSources(path, subpath, findSource) }))
-    // A bundled declaration file often has no source of its own.
-    .filter(({ path, files }) => files.length > 0 || !DECLARATION_PATTERN.test(path));
-  return findSharedSource(sources.map(({ files }) => files));
+  const declared = target.find(({ condition }) => condition === SOURCE_CONDITION)?.target;
+  const declaredSources = typeof declared === "string" && isCode(declared) ? findExactSources(declared, findSource) : [];
+  return declaredSources.length > 0
+    ? [declaredSources]
+    : target
+      .filter(({ condition }) => condition !== SOURCE_CONDITION)
+      .flatMap((branch) => listTargetSources(branch.target, subpath, findSource));
 }
 
 /** The manifest fields that name the package root. */
@@ -67,25 +75,25 @@ function findSharedSource(sourcesByTarget: readonly (readonly string[])[]): stri
   return shared.length === 1 ? shared[0] : undefined;
 }
 
-function listEntryTargets(manifest: PackageManifest, subpath: string): readonly EntryTarget[] {
+function findEntryTarget(manifest: PackageManifest, subpath: string): EntryTarget {
   const isPackageRoot = subpath === ".";
   const source = isPackageRoot && typeof manifest.source === "string"
-    ? [{ path: manifest.source, isSource: true }]
+    ? [{ condition: SOURCE_CONDITION, target: manifest.source }]
     : [];
 
   if (manifest.exports !== undefined && manifest.exports !== null) {
-    return [...source, ...findExportTargets(manifest.exports, subpath)];
+    return [...source, { condition: "exports", target: findExportTarget(manifest.exports, subpath) }];
   }
 
   const built = isPackageRoot ? listManifestEntries(manifest) : [subpath];
-  return [...source, ...built.map((path) => ({ path, isSource: false }))];
+  return [...source, ...built.map((target) => ({ condition: "default", target }))];
 }
 
-function findExportTargets(exportsField: unknown, subpath: string): readonly EntryTarget[] {
+function findExportTarget(exportsField: unknown, subpath: string): EntryTarget {
   const subpaths = hasSubpaths(exportsField) ? exportsField : { ".": exportsField };
 
   if (Object.hasOwn(subpaths, subpath)) {
-    return listTargets(subpaths[subpath]);
+    return readTarget(subpaths[subpath]);
   }
 
   const patterns = Object.keys(subpaths).filter((pattern) => pattern.includes("*")).sort(comparePatterns);
@@ -94,9 +102,7 @@ function findExportTargets(exportsField: unknown, subpath: string): readonly Ent
     const [prefix = "", suffix = ""] = pattern.split("*");
 
     if (subpath.length >= pattern.length && subpath.startsWith(prefix) && subpath.endsWith(suffix)) {
-      const matched = subpath.slice(prefix.length, subpath.length - suffix.length);
-      return listTargets(subpaths[pattern])
-        .map((target) => ({ ...target, path: target.path.replaceAll("*", matched) }));
+      return readTarget(subpaths[pattern], subpath.slice(prefix.length, subpath.length - suffix.length));
     }
   }
 
@@ -114,14 +120,13 @@ function hasSubpaths(exportsField: unknown): exportsField is Readonly<Record<str
     && Object.keys(exportsField).some((key) => key.startsWith("."));
 }
 
-function listTargets(target: unknown, isSource = false): readonly EntryTarget[] {
+function readTarget(target: unknown, matched = "*"): EntryTarget {
   if (typeof target === "string") {
-    return [{ path: target, isSource }];
+    return target.replaceAll("*", () => matched);
   }
 
   return typeof target === "object" && target !== null
-    ? Object.entries(target).flatMap(([condition, nested]) =>
-      listTargets(nested, isSource || condition === SOURCE_CONDITION))
+    ? Object.entries(target).map(([condition, nested]) => ({ condition, target: readTarget(nested, matched) }))
     : [];
 }
 
@@ -140,6 +145,7 @@ function findTargetSources(target: string, subpath: string, findSource: FindSour
   const segments = splitPath(target);
   const sources = listOutputDepths(segments, subpath)
     .map((depth) => segments.slice(depth).join("/"))
+    .flatMap((path) => [path, path.replace(BUNDLE_FORMAT_PATTERN, "")])
     .flatMap((path) => findFirstSource([`src/${path}`, path], hasExtension(target), findSource));
   return [...new Set(sources)];
 }
@@ -161,7 +167,7 @@ function listOutputDepths(segments: readonly string[], subpath: string): readonl
   const packageDirectories = listPackageDirectories(segments, subpath);
   const directories = segments.slice(0, -1);
   const firstSourceDirectory = directories.findIndex((directory, index) => {
-    const isOutput = index === 0 && OUTPUT_DIRECTORIES.has(directory);
+    const isOutput = index === 0 && OUTPUT_DIRECTORY_PATTERN.test(directory);
     const isFormat = FORMAT_DIRECTORIES.has(directory) && !packageDirectories.includes(directory);
     return !isOutput && !isFormat;
   });
@@ -173,7 +179,7 @@ function listOutputDepths(segments: readonly string[], subpath: string): readonl
 function listPackageDirectories(target: readonly string[], subpath: string): readonly string[] {
   const subpathSegments = splitPath(subpath);
   const [outputDirectory = ""] = subpathSegments;
-  const isBuildOutput = OUTPUT_DIRECTORIES.has(outputDirectory) && subpathSegments.join("/") === target.join("/");
+  const isBuildOutput = OUTPUT_DIRECTORY_PATTERN.test(outputDirectory) && subpathSegments.join("/") === target.join("/");
   return isBuildOutput ? [] : subpathSegments;
 }
 

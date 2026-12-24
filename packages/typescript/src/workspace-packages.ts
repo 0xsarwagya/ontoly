@@ -2,11 +2,11 @@ import { isBuiltin } from "node:module";
 import { dirname, extname, join, relative } from "node:path";
 import { normalizePath } from "@0xsarwagya/ontoly-core";
 import ts from "typescript";
+import { isSatisfiedBy, type DependencySpec } from "./dependency-specs";
 import { findPackageEntry, type PackageManifest } from "./package-entries";
-import { isWorkspaceMember, listMemberPatterns, type WorkspaceManifest } from "./workspace-members";
+import { isWorkspaceMember, listMemberPatterns, readDefaultCatalog, type WorkspaceManifest } from "./workspace-members";
 
-const LOCAL_RANGE_PATTERN = /^(workspace|file|link|portal):|^\*?$/;
-const VERSION_PATTERN = /^[\^~=v\s]*(\d+)(?:\.(\d+))?/;
+const DEFAULT_CATALOG_PATTERN = /^catalog:(?:default)?$/;
 
 interface RepositoryManifest extends PackageManifest, WorkspaceManifest {
   readonly dependencies?: unknown;
@@ -16,6 +16,7 @@ interface RepositoryManifest extends PackageManifest, WorkspaceManifest {
 }
 
 interface WorkspacePackage {
+  readonly name: string;
   readonly directory: string;
   readonly manifest: RepositoryManifest;
 }
@@ -23,6 +24,8 @@ interface WorkspacePackage {
 interface Workspace {
   readonly directory: string;
   readonly packagesByName: ReadonlyMap<string, WorkspacePackage>;
+  /** The versions `catalog:` stands for. */
+  readonly catalog: ReadonlyMap<string, string>;
 }
 
 type ReadFile = (relativePath: string) => string | undefined;
@@ -36,15 +39,16 @@ export class WorkspacePackages {
 
   constructor(files: Iterable<string>, readFile: ReadFile) {
     const sources = [...files];
-    this.manifestsByDirectory = readManifests(sources, readFile);
-    this.workspaces = findWorkspaces(this.manifestsByDirectory, readFile);
+    const directories = [...new Set(sources.flatMap(listAncestors))].sort();
+    this.manifestsByDirectory = readManifests(directories, readFile);
+    this.workspaces = findWorkspaces(directories, this.manifestsByDirectory, readFile);
     this.sourcesByStem = indexByStem(sources);
   }
 
   /** Changes when a manifest that decides an entry point changes. */
   get manifests(): readonly unknown[] {
     return [
-      this.workspaces.map(({ directory, packagesByName }) => [directory, [...packagesByName.keys()]]),
+      this.workspaces.map(({ directory, packagesByName, catalog }) => [directory, [...packagesByName.keys()], [...catalog]]),
       this.workspaces.length > 0 ? [...this.manifestsByDirectory] : [],
     ];
   }
@@ -81,12 +85,27 @@ export class WorkspacePackages {
       .find((workspacePackage) => workspacePackage !== undefined);
   }
 
-  // A member can share its name with a published package that the importer asks for by version.
-  private isLinked(name: string, importer: string, { manifest }: WorkspacePackage): boolean {
-    const range = listAncestors(importer)
-      .map((directory) => findDependencyRange(this.manifestsByDirectory.get(directory), name))
-      .find((declaredRange) => declaredRange !== undefined);
-    return range === undefined || LOCAL_RANGE_PATTERN.test(range) || isCompatible(range, manifest.version);
+  // A member can share its name with another package that the importer asks for.
+  private isLinked(name: string, importer: string, workspacePackage: WorkspacePackage): boolean {
+    const dependency = this.findDependency(name, importer);
+    const candidate = { ...workspacePackage, version: workspacePackage.manifest.version };
+    return dependency === undefined || isSatisfiedBy(dependency, candidate);
+  }
+
+  private findDependency(name: string, importer: string): DependencySpec | undefined {
+    for (const directory of listAncestors(importer)) {
+      const spec = findDependencySpec(this.manifestsByDirectory.get(directory), name);
+
+      if (spec !== undefined) {
+        return { directory, spec: DEFAULT_CATALOG_PATTERN.test(spec) ? this.findCatalogSpec(name, importer) ?? spec : spec };
+      }
+    }
+
+    return undefined;
+  }
+
+  private findCatalogSpec(name: string, importer: string): string | undefined {
+    return this.workspaces.find(({ directory }) => isInside(directory, importer))?.catalog.get(name);
   }
 
   private resolveEntry({ directory, manifest }: WorkspacePackage, subpath: string): string | undefined {
@@ -103,8 +122,7 @@ export function packageNameFromSpecifier(specifier: string): string {
   return specifier.split("/")[0] ?? specifier;
 }
 
-function readManifests(files: readonly string[], readFile: ReadFile): ReadonlyMap<string, RepositoryManifest> {
-  const directories = [...new Set(files.flatMap(listAncestors))].sort();
+function readManifests(directories: readonly string[], readFile: ReadFile): ReadonlyMap<string, RepositoryManifest> {
   return new Map(directories.flatMap((directory) => {
     const manifest = readManifest(joinPath(directory, "package.json"), readFile);
     return manifest ? [[directory, manifest] as const] : [];
@@ -119,15 +137,16 @@ function readManifest(path: string, readFile: ReadFile): RepositoryManifest | un
 
 // Innermost first: a nested workspace has its own packages.
 function findWorkspaces(
+  directories: readonly string[],
   manifestsByDirectory: ReadonlyMap<string, RepositoryManifest>,
   readFile: ReadFile,
 ): readonly Workspace[] {
-  return [...manifestsByDirectory]
-    .flatMap(([directory, manifest]) => {
-      const patterns = listMemberPatterns(manifest, readFile(joinPath(directory, "pnpm-workspace.yaml")));
-      return patterns.length > 0
-        ? [{ directory, packagesByName: findMembers(directory, patterns, manifestsByDirectory) }]
-        : [];
+  return directories
+    .flatMap((directory) => {
+      const pnpmWorkspace = readFile(joinPath(directory, "pnpm-workspace.yaml")) ?? "";
+      const patterns = listMemberPatterns(manifestsByDirectory.get(directory) ?? {}, pnpmWorkspace);
+      const packagesByName = findMembers(directory, patterns, manifestsByDirectory);
+      return patterns.length > 0 ? [{ directory, packagesByName, catalog: readDefaultCatalog(pnpmWorkspace) }] : [];
     })
     .sort((left, right) => right.directory.length - left.directory.length);
 }
@@ -152,13 +171,13 @@ function findMembers(
       ambiguousNames.add(name);
     }
 
-    packages.set(name, { directory, manifest });
+    packages.set(name, { name, directory, manifest });
   }
 
   return new Map([...packages].filter(([name]) => !ambiguousNames.has(name)));
 }
 
-function findDependencyRange(manifest: RepositoryManifest | undefined, name: string): string | undefined {
+function findDependencySpec(manifest: RepositoryManifest | undefined, name: string): string | undefined {
   return [
     manifest?.dependencies,
     manifest?.devDependencies,
@@ -166,18 +185,11 @@ function findDependencyRange(manifest: RepositoryManifest | undefined, name: str
     manifest?.peerDependencies,
   ]
     .map((dependencies) => readProperty(dependencies, name))
-    .find((range) => typeof range === "string");
+    .find((spec) => typeof spec === "string");
 }
 
 function readProperty(record: unknown, key: string): unknown {
   return typeof record === "object" && record !== null ? Object.getOwnPropertyDescriptor(record, key)?.value : undefined;
-}
-
-// Only the version parts a caret range fixes: the major version, and the minor version below 1.0.
-function isCompatible(range: string, version: unknown): boolean {
-  const [, rangeMajor, rangeMinor] = VERSION_PATTERN.exec(range) ?? [];
-  const [, major, minor] = VERSION_PATTERN.exec(typeof version === "string" ? version : "") ?? [];
-  return major !== undefined && major === rangeMajor && (major !== "0" || rangeMinor === undefined || minor === rangeMinor);
 }
 
 /** The directories that contain `file`, innermost first. */

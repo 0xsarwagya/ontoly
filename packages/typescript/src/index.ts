@@ -788,15 +788,15 @@ function resolveWorkspaceImports(
         : { resolvedModule: { resolvedFileName: join(root, entry), extension: extname(entry) } };
     });
 
-  // A host can be a class, so its methods stay bound to it.
-  return new Proxy(host, {
-    get: (target, property) => {
+  // A host can be a class, so its methods stay bound to it. It can be frozen, so it is not the proxy's own target.
+  return new Proxy<ts.CompilerHost>(Object.create(host), {
+    get: (_target, property) => {
       if (property === "resolveModuleNameLiterals") {
         return resolveModuleNameLiterals;
       }
 
-      const member: unknown = Reflect.get(target, property, target);
-      return typeof member === "function" ? member.bind(target) : member;
+      const member: unknown = Reflect.get(host, property, host);
+      return typeof member === "function" ? member.bind(host) : member;
     },
   });
 }

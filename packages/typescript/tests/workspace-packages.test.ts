@@ -161,6 +161,29 @@ describe("workspace package entries", () => {
       "ui/a.server",
       "src/server/a.ts",
     ],
+    [
+      "a source condition beside a branch for the same file",
+      ["src/index.ts"],
+      { exports: { import: { source: "./src/index.ts", default: "./dist/bundle.js" }, default: "./dist/index.js" } },
+      "ui",
+      "src/index.ts",
+    ],
+    ["bundles named after their format", ["src/index.ts"], { main: "dist/index.cjs.js", module: "dist/index.esm.js" }, "ui", "src/index.ts"],
+    ["a UMD bundle", ["src/index.ts"], { main: "dist/index.umd.cjs", types: "dist/index.d.ts" }, "ui", "src/index.ts"],
+    [
+      "a minified bundle",
+      ["src/index.ts"],
+      { exports: { browser: "./dist/index.umd.min.js", default: "./dist/index.js" } },
+      "ui",
+      "src/index.ts",
+    ],
+    [
+      "an output directory per format",
+      ["src/index.ts"],
+      { main: "dist-cjs/index.js", module: "dist-es/index.js", types: "dist-types/index.d.ts" },
+      "ui",
+      "src/index.ts",
+    ],
   ])("finds %s", (_case, sources, manifest, specifier, entry) => {
     expect(findEntry(sources, manifest, specifier)).toBe(entry);
   });
@@ -184,6 +207,18 @@ describe("workspace package entries", () => {
       { exports: { browser: "./dist/browser.js", default: "./dist/node.js" } },
       "ui",
     ],
+    [
+      "the source of one branch when another disagrees",
+      ["src/native.ts", "src/node.ts"],
+      { exports: { "react-native": { source: "./src/native.ts", default: "./dist/native.js" }, default: "./dist/node.js" } },
+      "ui",
+    ],
+    [
+      "a file for one platform",
+      ["src/index.ts"],
+      { exports: { browser: "./dist/index.browser.js", default: "./dist/index.js" } },
+      "ui",
+    ],
   ])("never enters %s", (_case, sources, manifest, specifier) => {
     expect(findEntry(sources, manifest, specifier)).toBeUndefined();
   });
@@ -202,6 +237,9 @@ describe("workspace members", () => {
     ["pnpm-workspace.yaml", { "package.json": {}, "pnpm-workspace.yaml": "packages:\n  # all\n  - 'packages/*' # here\ncatalog:\n  - x\n" }],
     ["an inline pnpm-workspace.yaml list", { "package.json": {}, "pnpm-workspace.yaml": 'packages: ["packages/{ui,app}"]\n' }],
     ["a workspace: dependency", { "package.json": ROOT_MANIFEST, "packages/app/package.json": { dependencies: { ui: "workspace:^" } } }],
+    ["a quoted pnpm key", { "package.json": {}, "pnpm-workspace.yaml": "\"packages\":\n  - 'packages/*'\n" }],
+    ["pnpm-workspace.yaml without a root package.json", { "pnpm-workspace.yaml": "packages:\n  - 'packages/*'\n" }],
+    ["globs inside braces", { "package.json": { workspaces: ["{apps/*,packages/u*}"] } }],
     ["a version range it satisfies", { "package.json": ROOT_MANIFEST, "packages/app/package.json": { dependencies: { ui: "^2.0.0" } } }],
   ])("come from %s", (_case, manifests) => {
     expect(findEntry("packages/ui", "ui", manifests)).toBe("packages/ui/index.ts");
@@ -219,6 +257,8 @@ describe("workspace members", () => {
       "express",
       { "package.json": ROOT_MANIFEST, "packages/app/package.json": { dependencies: { express: "^4.18.0" } } },
     ],
+    ["an excluded directory itself", "packages/a/test", "express", { "package.json": { workspaces: ["packages/**", "!**/test/**"] } }],
+    ["an exclusion it cannot read", "packages/ui", "ui", { "package.json": { workspaces: ["packages/*", "!packages/@(ui|x)"] } }],
     ["a name two members share", "packages/ui", "ui", { "package.json": ROOT_MANIFEST, "packages/app/package.json": { name: "ui" } }],
   ])("never include %s", (_case, directory, name, manifests) => {
     expect(findEntry(directory, name, manifests)).toBeUndefined();
@@ -226,6 +266,48 @@ describe("workspace members", () => {
 
   it("give way to an installed package of the same name", () => {
     expect(findEntry("packages/ui", "ui", { "package.json": ROOT_MANIFEST }, "/repo/node_modules/ui/index.d.ts")).toBeUndefined();
+  });
+});
+
+describe("a declared dependency on a workspace member", () => {
+  const CATALOG = "packages:\n  - 'packages/*'\ncatalog:\n  react: ^18.0.0\n  'ui': ^2.0.0 # ours\n";
+
+  const findEntry = (spec: string, version = "2.9.0", field = "dependencies"): string | undefined =>
+    createWorkspacePackages(["packages/ui/index.ts", "packages/other/index.ts"], {
+      "package.json": ROOT_MANIFEST,
+      "pnpm-workspace.yaml": CATALOG,
+      "packages/ui/package.json": { name: "ui", version },
+      "packages/other/package.json": { name: "other", version },
+      "packages/app/package.json": { [field]: { ui: spec } },
+    }).findEntry("ui", IMPORTER);
+
+  it.each([
+    "*", "2.9.0", "^2.0.0", "~2.9.0", "2.x", ">=2.0.0", "1 - 3", "^1.0.0 || ^2.0.0", "catalog:",
+    "workspace:*", "workspace:^", "workspace:~2.9.0", "workspace:ui@*", "workspace:../ui",
+    "file:../ui", "link:../ui/", "portal:../ui",
+  ])("means the member with %s", (spec) => {
+    expect(findEntry(spec)).toBe("packages/ui/index.ts");
+  });
+
+  it.each([
+    "2.0.0", "^2.10.0", "~2.1.0", "^3.0.0", "<2", "latest", "catalog:legacy", "npm:other@2.9.0", "npm:ui@^2.0.0",
+    "github:acme/ui", "workspace:other@*", "workspace:^3.0.0", "workspace:../other",
+    "file:../../vendor/ui", "link:../../vendor/ui", "file:../ui.tgz",
+  ])("may mean another package with %s", (spec) => {
+    expect(findEntry(spec)).toBeUndefined();
+  });
+
+  it("means the member when only peerDependencies names it", () => {
+    expect(findEntry(">=2.0.0", "2.9.0", "peerDependencies")).toBe("packages/ui/index.ts");
+  });
+
+  it.each([
+    ["^3.0.0-rc.0", "packages/ui/index.ts"],
+    ["3.0.0-rc.1", "packages/ui/index.ts"],
+    [">2.0.0", undefined],
+    ["<3.0.0-rc.0 || >=2.0.0", undefined],
+  ])("needs %s to name the prerelease 3.0.0-rc.1", (spec, entry) => {
+    expect(findEntry(spec, "3.0.0-rc.1")).toBe(entry);
   });
 });
 
@@ -270,6 +352,10 @@ describe("custom compiler hosts", () => {
 
   it("keeps the methods of a class bound to it", () => {
     expect(() => findSendTarget(new ClassHost())).not.toThrow();
+  });
+
+  it("can be frozen", () => {
+    expect(() => findSendTarget(Object.freeze(createInMemoryCompilerHost(HOST_ROOT, IN_MEMORY_SOURCES)))).not.toThrow();
   });
 
   it("resolves modules with the host's resolveModuleNameLiterals", () => {
