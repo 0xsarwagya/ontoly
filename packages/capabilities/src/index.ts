@@ -27,7 +27,13 @@ import type {
   NodeHistory,
   StabilityInfo,
 } from "@0xsarwagya/ontoly-enhancer-history";
-import { createQueryEngine, type GraphStatistics, type QueryEngine } from "@0xsarwagya/ontoly-query";
+import {
+  createQueryEngine,
+  createUnresolvedCallReport,
+  type GraphStatistics,
+  type QueryEngine,
+  type UnresolvedCallReport,
+} from "@0xsarwagya/ontoly-query";
 
 export const CAPABILITY_NAMES = [
   "RepositorySummary",
@@ -302,6 +308,9 @@ const SERIALIZED_METADATA_ENTRY_LIMIT = 12;
 const SERIALIZED_METADATA_STRING_LIMIT = 160;
 const SERIALIZED_EDGE_EVIDENCE_LIMIT = 3;
 const SERIALIZED_EDGE_DESCRIPTION_LIMIT = 240;
+const MAX_DIAGNOSTIC_CALL_SITES = 10;
+const MIN_CALLER_COMPLETENESS = 0.1;
+const MAX_COMPLETENESS_WITHOUT_CALLERS = 0.9;
 
 type ImpactMode = keyof typeof IMPACT_MODE_SETTINGS;
 
@@ -530,6 +539,7 @@ function impactAnalysis(context: CapabilityContext, input: CapabilityInput): Cap
   const groups = groupNodes(nodes);
   const truncated = dependents.truncated || dependencies.truncated || expanded.truncated || allNodes.length > nodes.length || allEdges.length > edges.length;
   const targetId = resolved.node.id;
+  const unresolvedCalls = createUnresolvedCallReport(context.query, resolved.node);
   const directDependentCount = new Set(
     context.query.incoming(targetId, DEPENDENCY_RELATIONSHIPS)
       .map((edge) => edge.from)
@@ -538,6 +548,8 @@ function impactAnalysis(context: CapabilityContext, input: CapabilityInput): Cap
 
   return result(context, {
     summary: `${resolved.node.name} has ${directDependentCount} direct dependent(s) and ${dependents.nodes.length - 1} dependent node(s) within ${mode} impact mode; ${nodes.length} graph node(s) are in the deterministic scope${truncated ? " after budget limits" : ""}.`,
+    unresolvedCalls,
+    completeness: estimateCallerCompleteness(context, resolved.node, unresolvedCalls),
     evidence: [
       pathEvidence("Dependent traversal identifies consumers that may break.", dependents.nodes, dependents.edges),
       pathEvidence("Dependency traversal identifies required implementation boundaries.", dependencies.nodes, dependencies.edges),
@@ -885,6 +897,7 @@ function callHierarchy(context: CapabilityContext, input: CapabilityInput): Capa
     return notFoundResult(context, "CallHierarchy", resolved);
   }
   const depth = readDepth(input, 4);
+  const unresolvedCalls = createUnresolvedCallReport(context.query, resolved.node);
   const callers = context.query.walk(resolved.node.id, { direction: "inbound", relationships: ["CALLS"], depth });
   const callees = context.query.walk(resolved.node.id, { direction: "outbound", relationships: ["CALLS"], depth });
   const nodes = uniqueNodes([resolved.node, ...callers.nodes, ...callees.nodes]);
@@ -892,6 +905,8 @@ function callHierarchy(context: CapabilityContext, input: CapabilityInput): Capa
 
   return result(context, {
     summary: `${resolved.node.name} has ${callers.nodes.length - 1} caller node(s) and ${callees.nodes.length - 1} callee node(s) within depth ${depth}.`,
+    unresolvedCalls,
+    completeness: estimateCallerCompleteness(context, resolved.node, unresolvedCalls),
     evidence: [pathEvidence("CALLS edges define caller and callee hierarchy.", nodes, edges)],
     affectedNodes: groupNodes(nodes),
     statistics: { target: serializeNode(resolved.node), relationshipCounts: countEdges(edges) },
@@ -991,12 +1006,18 @@ function repositoryHealth(context: CapabilityContext): CapabilityResult {
 
 function deadCode(context: CapabilityContext): CapabilityResult {
   const nodes = deadCodeNodes(context);
+  const possiblyCalled = nodes
+    .map((node) => ({ id: node.id, unresolvedCallCount: context.query.unresolvedCallsTo(node.id).length }))
+    .filter((candidate) => candidate.unresolvedCallCount > 0);
 
   return result(context, {
     summary: `Found ${nodes.length} potential dead code node(s) with no inbound semantic usage evidence.`,
     evidence: [nodeEvidence("Dead-code candidates lack inbound CALLS, HANDLES, USES, REFERENCES, INJECTS, or AUTHORIZES edges.", nodes)],
     affectedNodes: groupNodes(nodes),
-    statistics: { candidates: nodes.length },
+    statistics: { candidates: nodes.length, possiblyCalled },
+    diagnostics: possiblyCalled.length > 0
+      ? [diagnostic("CAPABILITY_UNRESOLVED_CALLS", "warning", `${possiblyCalled.length} of ${nodes.length} candidate(s) share a name with an unresolved call and may be in use; see statistics.possiblyCalled and search the source before removing any.`)]
+      : [],
     recommendations: ["Treat dead-code results as candidates; public APIs, dynamic registration, and reflection can require fallback confirmation."],
   });
 }
@@ -1233,25 +1254,64 @@ function result(
     readonly statistics?: Record<string, unknown> | undefined;
     readonly diagnostics?: readonly CapabilityDiagnostic[] | undefined;
     readonly recommendations?: readonly string[] | undefined;
+    readonly unresolvedCalls?: UnresolvedCallReport | undefined;
+    /** Share of the callers that the graph is estimated to hold; it scales the confidence. */
+    readonly completeness?: number | undefined;
   },
 ): CapabilityResult {
   const evidence = input.evidence ?? [];
   const affectedNodes = input.affectedNodes ?? {};
-  const diagnostics = input.diagnostics ?? [];
+  const diagnostics = [...input.diagnostics ?? [], ...unresolvedCallDiagnostics(input.unresolvedCalls)];
   const allNodes = Object.values(affectedNodes).flat();
 
   return {
-    summary: input.summary,
+    summary: `${input.summary}${summarizeUnresolvedCalls(input.unresolvedCalls)}`,
     evidence,
     affectedNodes,
     affectedFiles: [...new Set(allNodes.map((node) => node.file).filter(isString))].sort(),
     affectedPackages: [...new Set(allNodes.map((node) => node.package).filter(isString))].sort(),
-    statistics: input.statistics ?? {},
-    confidence: confidenceFromEvidence(evidence, diagnostics),
+    statistics: {
+      ...input.statistics,
+      ...(input.unresolvedCalls ? { unresolvedCalls: input.unresolvedCalls } : {}),
+    },
+    confidence: confidenceFromEvidence(evidence, diagnostics, input.completeness),
     diagnostics,
     recommendations: input.recommendations ?? [],
     graph: graphProvenance(context),
   };
+}
+
+function summarizeUnresolvedCalls(report: UnresolvedCallReport | undefined): string {
+  return report && report.total > 0
+    ? ` ${report.total} unresolved call(s) named ${report.name} are not counted.`
+    : "";
+}
+
+function unresolvedCallDiagnostics(report: UnresolvedCallReport | undefined): readonly CapabilityDiagnostic[] {
+  if (!report?.warning) {
+    return [];
+  }
+
+  const sites = report.sites.slice(0, MAX_DIAGNOSTIC_CALL_SITES).map((site) => `${site.file}:${site.line}`);
+  const examples = sites.length > 0 ? ` For example: ${sites.join(", ")}.` : "";
+  const severity = report.total > 0 ? "warning" : "info";
+  return [diagnostic("CAPABILITY_UNRESOLVED_CALLS", severity, `${report.warning}${examples}`)];
+}
+
+// Counts the target itself as known, so that a function without callers does not drop to zero.
+function estimateCallerCompleteness(
+  context: CapabilityContext,
+  node: SoftwareGraphNode,
+  report: UnresolvedCallReport | undefined,
+): number {
+  if (!report?.warning) {
+    return 1;
+  }
+
+  const callerCount = context.query.callers(node.id).length;
+  const knownShare = (callerCount + 1) / (callerCount + 1 + report.total);
+  const maxShare = callerCount === 0 ? MAX_COMPLETENESS_WITHOUT_CALLERS : 1;
+  return Math.max(MIN_CALLER_COMPLETENESS, Math.min(maxShare, knownShare));
 }
 
 function emptyResult(
@@ -2433,6 +2493,7 @@ function statisticEvidence(description: string, stats: GraphStatistics): Capabil
 function confidenceFromEvidence(
   evidence: readonly CapabilityEvidence[],
   diagnostics: readonly CapabilityDiagnostic[],
+  completeness = 1,
 ): CapabilityConfidence {
   if (evidence.length === 0) {
     return {
@@ -2445,11 +2506,13 @@ function confidenceFromEvidence(
 
   const penalty = diagnostics.filter((item) => item.severity === "warning").length * 0.05 +
     diagnostics.filter((item) => item.severity === "error").length * 0.2;
-  const score = roundScore(Math.max(0, Math.min(1, average(evidence.map((item) => item.confidence)) - penalty)));
+  const score = roundScore(Math.max(0, Math.min(1, average(evidence.map((item) => item.confidence)) - penalty)) * completeness);
   return {
     score,
     level: score >= 0.9 ? "high" : score >= 0.6 ? "medium" : score > 0 ? "low" : "none",
-    explanation: `Computed from ${evidence.length} evidence item(s) and ${diagnostics.length} diagnostic(s).`,
+    explanation: `Computed from ${evidence.length} evidence item(s) and ${diagnostics.length} diagnostic(s)${
+      completeness < 1 ? `, scaled by an estimated caller completeness of ${roundScore(completeness)}` : ""
+    }.`,
     factors: evidence.map((item) => ({ kind: item.kind, confidence: item.confidence, description: item.description })),
   };
 }

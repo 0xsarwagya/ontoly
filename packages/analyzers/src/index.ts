@@ -1,8 +1,8 @@
 import {
-  CALL_SITES_METADATA_KEY,
   compareCodeUnits,
   createDiagnosticId,
   isTestFile,
+  readCallSiteSummary,
   type CallSiteSummary,
   type JsonObject,
   type NodeType,
@@ -465,14 +465,6 @@ function analyzeCalls(graph: SoftwareGraph, language: CallMetricLanguage): Seman
       : [],
     metadata: { unresolved: unresolved.length },
   });
-}
-
-function readCallSiteSummary(metadata: JsonObject | undefined): CallSiteSummary | undefined {
-  const summary = metadata?.[CALL_SITES_METADATA_KEY] as Partial<CallSiteSummary> | undefined;
-  const isSummary = typeof summary?.candidates === "number"
-    && typeof summary.resolved === "number"
-    && Array.isArray(summary.unresolved);
-  return isSummary ? summary as CallSiteSummary : undefined;
 }
 
 function analyzeConfiguration(_graph: SoftwareGraph, indexes: GraphIndexes): SemanticCoverageMetric {

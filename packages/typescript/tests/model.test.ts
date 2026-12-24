@@ -218,6 +218,27 @@ describe("typescript call sites", () => {
       unresolved: [{ line: 19, callee: "this.notifier.send" }],
     });
   });
+
+  it("counts a call that stops at a workspace package as unresolved, and lists unknown receivers as possible", async () => {
+    const project = analyzeTypeScriptProject({
+      root: await createWorkspaceFixture(),
+      files: ["apps/api/src/cancel.ts", "libs/steps/src/digest.ts"],
+    });
+    const moduleSymbol = project.symbols.find((symbol) => symbol.kind === "Module" && symbol.file === "apps/api/src/cancel.ts");
+
+    expect(moduleSymbol?.metadata?.callSites).toEqual({
+      candidates: 1,
+      resolved: 0,
+      unresolved: [{ line: 5, callee: "isActionStep" }],
+      possible: [
+        { line: 6, callee: "context.isActionStep" },
+        { line: 9, callee: "aliased.isActionStep" },
+        { line: 14, callee: "this.vendor.isActionStep" },
+        { line: 15, callee: "context.vendor.isActionStep" },
+        { line: 16, callee: "vendor.isActionStep" },
+      ],
+    });
+  });
 });
 
 describe("typescript call receivers", () => {
@@ -542,6 +563,37 @@ async function createCallSiteFixture(): Promise<string> {
       "    console.log(\"placed\");",
       "    this.clock();",
       "  }",
+      "}",
+    ].join("\n"),
+  );
+  return root;
+}
+
+async function createWorkspaceFixture(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "ontoly-typescript-workspace-"));
+  await mkdir(join(root, "apps", "api", "src"), { recursive: true });
+  await mkdir(join(root, "libs", "steps", "src"), { recursive: true });
+  await writeFile(join(root, "libs", "steps", "package.json"), JSON.stringify({ name: "@shop/steps", dependencies: { vendor: "1.0.0" } }));
+  await writeFile(join(root, "libs", "steps", "src", "digest.ts"), "export function isActionStep(step: string): boolean { return step === \"action\"; }\n");
+  await writeFile(
+    join(root, "apps", "api", "src", "cancel.ts"),
+    [
+      "import { isActionStep } from \"@shop/steps\";",
+      "import * as vendor from \"vendor\"; import * as aliased from \"$lib/steps\";",
+      "",
+      "export function cancel(context: any): void {",
+      "  isActionStep(\"action\");",
+      "  context.isActionStep(\"action\");",
+      "  vendor.isActionStep(\"action\");",
+      "  context.undeclared();",
+      "  aliased.isActionStep(\"action\");",
+      "}",
+      "",
+      "export class Canceller {",
+      "  constructor(private readonly vendor: any) {}",
+      "  run(): void { this.vendor.isActionStep(\"action\"); }",
+      "  runAll(context: any): void { context.vendor.isActionStep(\"action\"); }",
+      "  runWith(vendor: any): void { vendor.isActionStep(\"action\"); }",
       "}",
     ].join("\n"),
   );

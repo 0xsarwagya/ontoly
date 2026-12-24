@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { compareCodeUnits } from "@0xsarwagya/ontoly-core";
+import { compareCodeUnits, type CallResolution } from "@0xsarwagya/ontoly-core";
 import type {
   PythonCall,
   PythonClass,
@@ -9,6 +9,7 @@ import type {
 } from "@0xsarwagya/ontoly-python";
 
 const MAX_REEXPORT_HOPS = 8;
+const WILDCARD_IMPORT = "*";
 const CLASS_RECEIVERS = new Set(["self", "cls"]);
 
 // A module (name undefined) or a top-level name declared in a source file.
@@ -33,6 +34,9 @@ export class PythonNameResolver {
   private readonly methodClassIds: ReadonlyMap<string, string>;
   private readonly instanceAttributes: ReadonlyMap<string, readonly PythonInstanceAttribute[]>;
   private readonly bindings: ReadonlyMap<string, Location>;
+  private readonly callableNames: ReadonlySet<string>;
+  private readonly externalNames: ReadonlySet<string>;
+  private readonly importedNames: ReadonlySet<string>;
 
   constructor(project: PythonProject) {
     this.fileIds = new Map(project.files.map((file) => [file.file, file.id]));
@@ -42,9 +46,17 @@ export class PythonNameResolver {
     this.callableIds = idsByLocation([...project.functions, ...project.methods]);
     this.methodClassIds = new Map(project.methods.map((method) => [method.id, method.classId]));
     this.instanceAttributes = groupBindingsByAttribute(project.instanceAttributes);
-    this.bindings = unambiguousBindings(project.imports.flatMap((imp) =>
-      this.importBindings(imp).map(([name, location]) => [locationKey(imp.file, name), location] as const),
-    ));
+    const bindings = project.imports.flatMap((imp) =>
+      this.importBindings(imp).map(([name, location]) => [locationKey(imp.file, name), location] as const));
+    this.bindings = unambiguousBindings(bindings);
+    this.callableNames = new Set([...project.functions, ...project.methods].map((callable) => unqualifiedName(callable.name)));
+    this.importedNames = new Set(project.imports.flatMap(boundNameKeys));
+    const modulePaths = listModulePathSuffixes(this.fileIds.keys());
+    const repositoryNames = new Set([
+      ...bindings.map(([key]) => key),
+      ...project.imports.filter((imp) => mayImportRepository(imp, modulePaths)).flatMap(boundNameKeys),
+    ]);
+    this.externalNames = new Set([...this.importedNames].filter((key) => !repositoryNames.has(key)));
   }
 
   // Script ids of the in-repository modules an import loads; empty for third-party modules.
@@ -63,6 +75,27 @@ export class PythonNameResolver {
       return receiverClassId && this.findMethodId(receiverClassId, call.methodName);
     }
     return call.calleeName ? this.idAt(this.callableIds, this.locateDotted(call.file, call.calleeName)) : undefined;
+  }
+
+  classifyCall(call: PythonCall): CallResolution | undefined {
+    if (this.callTargetId(call)) return "resolved";
+    if (this.isRepositoryCall(call)) return "unresolved";
+    return this.mayCallRepository(call) ? "possible" : undefined;
+  }
+
+  // A declared name called on a value of unknown type, or bound by an import that does not resolve to one module.
+  private mayCallRepository(call: PythonCall): boolean {
+    if (!call.calleeName || !this.callableNames.has(unqualifiedName(call.calleeName))) return false;
+    const root = /^\(*([\p{ID_Start}_]\p{ID_Continue}*)(?!\p{ID_Continue}*["'])/u.exec(call.calleeName)?.[1];
+    if (!root || this.externalNames.has(locationKey(call.file, root))) return false;
+    return call.methodName !== undefined
+      || this.importedNames.has(locationKey(call.file, root))
+      || this.importsRepositoryWildcard(call.file);
+  }
+
+  private importsRepositoryWildcard(file: string): boolean {
+    const key = locationKey(file, WILDCARD_IMPORT);
+    return this.importedNames.has(key) && !this.externalNames.has(key);
   }
 
   // True when the callee is reached through `self`/`cls` or named from the repository, so a missing edge is a gap.
@@ -230,6 +263,31 @@ export class PythonNameResolver {
   private idAt(ids: ReadonlyMap<string, string>, location: Location | undefined): string | undefined {
     return location?.name === undefined ? undefined : ids.get(locationKey(location.file, location.name));
   }
+}
+
+function unqualifiedName(name: string): string {
+  return name.slice(name.lastIndexOf(".") + 1);
+}
+
+// `import a.b` binds `a`.
+function boundNameKeys(imp: PythonImport): readonly string[] {
+  return imp.names.map((name) => locationKey(imp.file, name.alias ?? name.name.split(".")[0]!));
+}
+
+// `src/shop/billing.py` can be imported as `billing`, `shop.billing` or `src.shop.billing`, depending on sys.path.
+function listModulePathSuffixes(files: Iterable<string>): ReadonlySet<string> {
+  const suffixes = new Set<string>();
+  for (const file of files) {
+    const segments = file.replace(/(\/__init__)?\.pyi?$/, "").split("/");
+    for (let end = segments.length; end > 0; end -= 1) {
+      for (let start = 0; start < end; start += 1) suffixes.add(segments.slice(start, end).join("."));
+    }
+  }
+  return suffixes;
+}
+
+function mayImportRepository(imp: PythonImport, modulePaths: ReadonlySet<string>): boolean {
+  return imp.relative || modulePaths.has(imp.module);
 }
 
 function locationKey(file: string, name: string): string {

@@ -6,6 +6,13 @@ import type {
   SoftwareGraphNode,
 } from "@0xsarwagya/ontoly-core";
 import { CALL_SITES_METADATA_KEY, compareCodeUnits } from "@0xsarwagya/ontoly-core";
+import { findUnresolvedCallsTo, indexUnresolvedCalls, type UnresolvedCall } from "./unresolved-calls";
+
+export {
+  createUnresolvedCallReport,
+  type UnresolvedCall,
+  type UnresolvedCallReport,
+} from "./unresolved-calls";
 
 export type TraversalDirection = "inbound" | "outbound" | "both";
 export type TraversalStrategy = "breadth-first" | "depth-first";
@@ -131,6 +138,8 @@ export interface QueryEngine {
   readonly outgoing: (nodeId: string, relationships?: readonly RelationshipType[]) => readonly SoftwareGraphEdge[];
   readonly callers: (nodeId: string) => readonly SoftwareGraphNode[];
   readonly callees: (nodeId: string) => readonly SoftwareGraphNode[];
+  /** Calls without an edge whose name matches the function or method, so `callers` may miss them. */
+  readonly unresolvedCallsTo: (nodeId: string) => readonly UnresolvedCall[];
   readonly dependencies: (nodeId: string, depth?: number) => GraphTraversal;
   readonly dependents: (nodeId: string, depth?: number) => GraphTraversal;
   readonly related: (
@@ -183,6 +192,7 @@ export const QUERY_COMPLEXITIES: Record<keyof Omit<QueryEngine, "graph" | "index
   outgoing: "O(d) where d is outbound degree of the node.",
   callers: "O(d) where d is inbound CALLS degree.",
   callees: "O(d) where d is outbound CALLS degree.",
+  unresolvedCallsTo: "O(V + u log u) for u unresolved calls on first call, O(1) cached afterward.",
   dependencies: "O(V + E) within the requested traversal depth.",
   dependents: "O(V + E) within the requested traversal depth.",
   related: "O(d) where d is total adjacent degree.",
@@ -244,6 +254,10 @@ export function createQueryEngine(graph: SoftwareGraph): QueryEngine {
     outgoing: (nodeId, relationships) => filterEdges(indexes.outgoingByNodeId.get(nodeId) ?? [], relationships),
     callers: (nodeId) => adjacentByRelationship(indexes, nodeId, "CALLS", "inbound"),
     callees: (nodeId) => adjacentByRelationship(indexes, nodeId, "CALLS", "outbound"),
+    unresolvedCallsTo: (nodeId) => findUnresolvedCallsTo(
+      cache.memo("unresolvedCalls", () => indexUnresolvedCalls(graph)),
+      indexes.nodeById.get(nodeId),
+    ),
     dependencies: (nodeId, depth = 3) =>
       walk(indexes, nodeId, {
         direction: "outbound",
