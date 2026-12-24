@@ -64,6 +64,14 @@ export class PythonNameResolver {
     return [...files].flatMap((file) => this.fileIds.get(file) ?? []);
   }
 
+  /** Where the repository declares or passes on a name that this import binds; undefined for third-party modules. */
+  importedLocation(imp: PythonImport, name: string): Location | undefined {
+    const binding = this.importBindings(imp).find(([localName]) => localName === name);
+    if (binding) return binding[1];
+    const wildcardFile = imp.names.some((item) => item.name === WILDCARD_IMPORT) ? this.moduleFile(imp, imp.module) : undefined;
+    return wildcardFile ? { file: wildcardFile, name } : undefined;
+  }
+
   baseClassId(cls: PythonClass, base: string): string | undefined {
     return this.findBaseClass(cls, base)?.id;
   }

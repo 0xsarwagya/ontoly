@@ -215,7 +215,8 @@ export class FastApiRouters {
   }
 }
 
-function readCallee(expression: PythonExpression | undefined): PythonReference | undefined {
+/** The called name of an expression that is one call, such as `APIRouter` in `APIRouter(...)`. */
+export function readCallee(expression: PythonExpression | undefined): PythonReference | undefined {
   const [value] = expression ?? [];
   if (typeof value !== "object" || expression?.length !== 1 || value.path.at(-1) !== CALL_STEP) return undefined;
   return { root: value.root, path: value.path.slice(0, -1) };

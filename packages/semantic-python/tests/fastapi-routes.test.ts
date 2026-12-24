@@ -15,6 +15,8 @@ function routesOf(sources: Readonly<Record<string, string>>): readonly string[] 
   return compileSources(sources).routes;
 }
 
+const BARE_ROUTE = '@get("/users")\ndef list_users(): pass\n';
+
 // How often the analysis scans the project's mutations for a router subclass with this many routes.
 function countMutationReads(routeCount: number): number {
   const routes = Array.from({ length: routeCount }, (_, index) => `@router.get("/${index}")\ndef route${index}(): pass\n`).join("");
@@ -377,6 +379,73 @@ from litestar import get
 def items(): pass
 `,
     })).toEqual(["GET:/items"]);
+  });
+
+  it.each<[string, Readonly<Record<string, string>>]>([
+    ["an app's verb", { "app.py": `from fastapi import FastAPI\napp = FastAPI()\nget = app.get\n${BARE_ROUTE}` }],
+    ["the verb of another framework's router", {
+      "app.py": `from blacksheep import Application\napp = Application()\nget = app.router.get\n${BARE_ROUTE}`,
+    }],
+    ["a verb assigned in another module", {
+      "web.py": "from fastapi import FastAPI\napp = FastAPI()\nget = app.get\n",
+      "app.py": `from web import get\n${BARE_ROUTE}`,
+    }],
+    ["a verb that a repository module re-exports", {
+      "web.py": "from litestar import get\n",
+      "app.py": `from web import get\n${BARE_ROUTE}`,
+    }],
+    ["a verb from a wildcard import", { "app.py": `from litestar import *\n${BARE_ROUTE}` }],
+    ["a verb from a re-exported wildcard import", {
+      "web.py": "from litestar import *\n",
+      "app.py": `from web import *\n${BARE_ROUTE}`,
+    }],
+  ])("reads a bare decorator that is %s", (_name, sources) => {
+    expect(routesOf(sources)).toEqual(["GET:/users"]);
+  });
+
+  it("joins the router's prefix to a bare verb of the router", () => {
+    expect(routesOf({
+      "app.py": `
+from fastapi import APIRouter, FastAPI
+app = FastAPI()
+router = APIRouter(prefix="/v1")
+app.include_router(router)
+get = router.get
+${BARE_ROUTE}`,
+    })).toEqual(["GET:/v1/users"]);
+  });
+
+  it.each([
+    ["could come from either of two wildcard imports", "from litestar import *\nfrom vendor import *\n"],
+    ["belongs to an app of unknown origin", "from vendor import app\nget = app.get\n"],
+    ["is assigned twice", "from fastapi import FastAPI\napp = FastAPI()\nget = app.get\nget = wrap(get)\n"],
+    ["the file defines beside a wildcard import", "from litestar import *\ndef get(path): pass\n"],
+  ])("counts a bare verb as missed when it %s", (_name, setup) => {
+    const compiled = compileSources({ "app.py": `${setup}${BARE_ROUTE}` });
+    expect(compiled.symbolNamed("script:app.py:app.py")?.metadata?.routeDeclarations)
+      .toMatchObject({ declared: 1, missing: [{ declaration: "@get" }] });
+  });
+
+  it("counts a bare framework verb with a computed path as missed", () => {
+    const compiled = compileSources({
+      "app.py": "import settings\nfrom litestar import get\n@get(settings.USERS)\ndef users(): pass\n",
+    });
+    expect(compiled.symbolNamed("script:app.py:app.py")?.metadata?.routeDeclarations).toMatchObject({ declared: 1 });
+  });
+
+  it("does not count a bare verb of a tracer or a patching library", () => {
+    const compiled = compileSources({
+      "jobs.py": `
+from vendor import mock, tracer
+trace = tracer.trace
+patch = mock.patch
+@trace()
+def load(): pass
+@patch("app.load")
+def check(): pass
+`,
+    });
+    expect(compiled.symbolNamed("script:jobs.py:jobs.py")?.metadata?.routeDeclarations).toBeUndefined();
   });
 
   it.each(["trace", "options", "patch"])("does not take a bare @%s() of another library for a route", (verb) => {

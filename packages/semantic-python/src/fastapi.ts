@@ -6,20 +6,17 @@ import {
   type SourceSpan,
 } from "@0xsarwagya/ontoly-core";
 import type { CompilerSymbol } from "@0xsarwagya/ontoly-compiler";
-import type { PythonBinding, PythonDecorator, PythonProject } from "@0xsarwagya/ontoly-python";
+import type { PythonBinding, PythonDecorator, PythonExpression, PythonProject } from "@0xsarwagya/ontoly-python";
 import type { RouteDeclaredFact, SemanticFact } from "@0xsarwagya/ontoly-semantic";
+import { BareVerbResolver, isRouteVerb, MULTI_METHOD_DECORATOR, type BareVerb } from "./bare-verbs";
 import { FastApiRouters, type RouterPrefix } from "./fastapi-routers";
 import type { PythonFrameworkAnalyzer } from "./index";
-import { locationKey, readStringList } from "./resolution";
+import { readStringList } from "./resolution";
 import { analyzeTypes, type PythonTypeInference } from "./type-inference";
 
 const ANALYZER_ID = "@0xsarwagya/ontoly-semantic-python:fastapi";
 const ANALYZER_VERSION = "1.1.0";
 
-const HTTP_METHODS = new Set(["get", "post", "put", "delete", "patch", "head", "options", "trace"]);
-// Frameworks whose verb decorators are plain functions: `from litestar import get`.
-const BARE_VERB_FRAMEWORKS = new Set(["litestar", "starlite", "blacksheep", "esmerald", "ravyn"]);
-const MULTI_METHOD_DECORATOR = "api_route";
 const DEFAULT_METHOD = "GET";
 
 const FACT_BASE = { analyzerId: ANALYZER_ID, framework: "FastAPI", confidence: "exact" } as const;
@@ -163,7 +160,7 @@ function findRouteDeclarations(project: PythonProject, routers: FastApiRouters):
   const { types } = analyzeTypes(project);
   // HTTP clients and caches decorate methods with the same verbs, so a method needs a sign of FastAPI.
   const fastApiFiles = new Set(project.imports.filter((item) => isFastApiModule(item.module)).map((item) => item.file));
-  const bareVerbs = findBareVerbs(project);
+  const bareVerbs = new BareVerbResolver(project, routers);
   const functions = project.functions.flatMap((item) => item.decorators.map((decorator) =>
     ({ decorator, isStrict: false, owner: { mountedById: item.id, handlerId: item.id, span: item.span } })));
   const methods = project.methods.flatMap((item) => item.decorators.map((decorator) =>
@@ -171,8 +168,13 @@ function findRouteDeclarations(project: PythonProject, routers: FastApiRouters):
   const nested = project.nestedDecorators.map((decorator) =>
     ({ decorator, isStrict: true, owner: { mountedById: decorator.targetId, span: decorator.span } }));
   return [...functions, ...methods, ...nested].flatMap(({ decorator, isStrict, owner }) => {
-    const isBareVerb = decorator.reference?.path.length === 0;
-    if (isBareVerb && (isStrict || !bareVerbs.has(locationKey(decorator.file, decorator.reference.root)))) return [];
+    const scope = types.contextOf(decorator.scopeId ?? "")?.scope;
+    if (!scope || !decorator.reference) return [];
+    if (decorator.reference.path.length === 0) {
+      const bareVerb = isStrict ? undefined : bareVerbs.resolve(decorator.reference.root, scope);
+      const declaration = bareVerb && readBareRoute(decorator, owner, bareVerb, types.resolveText(findPath(decorator), scope));
+      return declaration ? [declaration] : [];
+    }
     const declaration = readRouteDeclaration(decorator, owner, types);
     if (!declaration) return [];
     const isRouter = routers.isRouter(declaration.router);
@@ -182,32 +184,38 @@ function findRouteDeclarations(project: PythonProject, routers: FastApiRouters):
   });
 }
 
-// Tracing and patching libraries name their decorators `trace` and `patch` too.
-function findBareVerbs(project: PythonProject): ReadonlySet<string> {
-  return new Set(project.imports
-    .filter((item) => !item.relative && BARE_VERB_FRAMEWORKS.has(item.module.replace(/\..*/, "")))
-    .flatMap((item) => item.names.map((name) => locationKey(item.file, name.alias ?? name.name))));
-}
-
 function readRouteDeclaration(
   decorator: PythonDecorator,
   owner: RouteOwner,
   types: PythonTypeInference,
 ): RouteDeclaration | undefined {
-  // `@router.get("/users")`, or `@get("/users")` on a function.
-  const isBareVerb = decorator.reference?.path.length === 0;
-  const verb = decorator.reference?.path.at(-1) ?? (isBareVerb ? decorator.reference?.root : undefined) ?? "";
+  const verb = decorator.reference?.path.at(-1) ?? "";
   const scope = types.contextOf(decorator.scopeId ?? "")?.scope;
-  const isRouteVerb = HTTP_METHODS.has(verb) || verb === MULTI_METHOD_DECORATOR;
-  if (!decorator.reference || !scope || !isRouteVerb) return undefined;
+  if (!decorator.reference || !scope || !isRouteVerb(verb)) return undefined;
 
   const receiver = { root: decorator.reference.root, path: decorator.reference.path.slice(0, -1) };
-  const router = isBareVerb ? [] : types.resolveVariable(receiver, scope);
+  const router = types.resolveVariable(receiver, scope);
+  const path = types.resolveText(findPath(decorator), scope);
+  return { decorator, owner, router, path, methods: readMethods(decorator, verb) };
+}
+
+// `@get("/users")` on a function.
+function readBareRoute(
+  decorator: PythonDecorator,
+  owner: RouteOwner,
+  { verb, router, isCertain }: BareVerb,
+  text: string | undefined,
+): RouteDeclaration | undefined {
+  const declaration = { decorator, owner, router, methods: readMethods(decorator, verb) };
+  if (isCertain) return { ...declaration, path: decorator.expression.endsWith("()") ? "/" : text };
+  // Only a path tells a route from a cache key or a patched name, and coverage lists it as missed.
+  return text?.startsWith("/") ? { ...declaration, path: undefined } : undefined;
+}
+
+function findPath(decorator: PythonDecorator): PythonExpression | undefined {
   const pathArgument = decorator.callArguments?.find((argument) => argument.keyword === "path")
     ?? decorator.callArguments?.find((argument) => argument.keyword === undefined);
-  const isDefaultPath = isBareVerb && decorator.expression.endsWith("()");
-  const path = isDefaultPath ? "/" : types.resolveText(pathArgument?.value, scope);
-  return { decorator, owner, router, path, methods: readMethods(decorator, verb) };
+  return pathArgument?.value;
 }
 
 function readMethods(decorator: PythonDecorator, verb: string): readonly string[] | undefined {

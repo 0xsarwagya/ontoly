@@ -130,12 +130,14 @@ route. `ontoly coverage` counts it as missed and lists it as
 A decorated method counts as a route when its receiver is a known router or the
 file imports FastAPI, because HTTP clients and caches use the same verbs.
 
-A bare verb such as `@get("/items")` counts only when it is imported straight from
-a framework that offers one: Litestar, Starlite, BlackSheep, Esmerald or Ravyn.
+A bare verb such as `@get("/items")` on a function counts when `get` is assigned
+from an app or router (`get = app.get`), or imported from Litestar, Starlite,
+BlackSheep, Esmerald or Ravyn, also through repository modules and `import *`.
+When its origin is not certain and it has a path, coverage counts it as missed.
 
 Not read, and not counted by coverage: a computed path on a receiver that is not
-a known router, routes registered with `add_api_route()`, and routers created in
-a loop. A router that a factory function returns has an uncertain prefix.
+a known router, a bare verb on a method, routes registered with
+`add_api_route()`, and routers created in a loop. A router that a factory function returns has an uncertain prefix.
 
 ## Determinism
 
