@@ -501,10 +501,10 @@ export function analyzeTypeScriptProject(input: AnalyzeTypeScriptProjectInput): 
     allowJs: allowJavaScript,
     checkJs: configuredOptions.checkJs ?? false,
   };
-  const readFile = input.host?.readFile ?? ts.sys.readFile;
+  const fileReader = input.host ?? ts.sys;
   const workspacePackages = new WorkspacePackages(
     files.map((file) => toRelativePath(root, file)),
-    (path) => readFile(join(root, path)),
+    (path) => fileReader.readFile(join(root, path)),
   );
   const program = createAnalysisProgram(root, files, compilerOptions, input, workspacePackages);
   const checker = program.getTypeChecker();
@@ -722,30 +722,76 @@ function resolveWorkspaceImports(
   compilerOptions: ts.CompilerOptions,
   workspacePackages: WorkspacePackages,
 ): ts.CompilerHost {
-  const cache = ts.createModuleResolutionCache(
+  const resolveLiterals = createModuleResolver(host, compilerOptions);
+  const resolveModuleNameLiterals: ModuleResolver = (literals, containingFile, ...context) =>
+    resolveLiterals(literals, containingFile, ...context).map((resolution, index) => {
+      const { resolvedModule } = resolution;
+      const specifier = literals[index]?.text;
+
+      if (specifier === undefined || (resolvedModule && !resolvedModule.isExternalLibraryImport)) {
+        return resolution;
+      }
+
+      const importer = toRelativePath(root, containingFile);
+      const entry = workspacePackages.findEntry(specifier, importer, resolvedModule?.resolvedFileName);
+      return entry === undefined
+        ? resolution
+        : { resolvedModule: { resolvedFileName: join(root, entry), extension: extname(entry) } };
+    });
+
+  // A host can be a class, so its methods stay bound to it.
+  return new Proxy(host, {
+    get: (target, property) => {
+      if (property === "resolveModuleNameLiterals") {
+        return resolveModuleNameLiterals;
+      }
+
+      const member: unknown = Reflect.get(target, property, target);
+      return typeof member === "function" ? member.bind(target) : member;
+    },
+  });
+}
+
+type ModuleResolver = NonNullable<ts.CompilerHost["resolveModuleNameLiterals"]>;
+
+function findExtension(file: string): string {
+  return /\.d\.[cm]?ts$/.exec(file)?.[0] ?? extname(file);
+}
+
+/** Resolves modules as `ts.createProgram` does for `host`: the host's own resolver comes first. */
+function createModuleResolver(host: ts.CompilerHost, compilerOptions: ts.CompilerOptions): ModuleResolver {
+  if (host.resolveModuleNameLiterals) {
+    return host.resolveModuleNameLiterals.bind(host);
+  }
+
+  if (host.resolveModuleNames) {
+    return (literals, containingFile, redirectedReference, options, containingSourceFile, reusedNames) => {
+      const names = literals.map((literal) => literal.text);
+      const reused = reusedNames?.map((literal) => literal.text);
+      const resolvedModules = host.resolveModuleNames?.(
+        names, containingFile, reused, redirectedReference, options, containingSourceFile,
+      ) ?? [];
+      return resolvedModules.map((resolvedModule) => ({
+        resolvedModule: resolvedModule && { extension: findExtension(resolvedModule.resolvedFileName), ...resolvedModule },
+      }));
+    };
+  }
+
+  const cache = host.getModuleResolutionCache?.() ?? ts.createModuleResolutionCache(
     host.getCurrentDirectory(),
     (fileName) => host.getCanonicalFileName(fileName),
     compilerOptions,
   );
-
-  return {
-    ...host,
-    resolveModuleNameLiterals: (literals, containingFile, redirectedReference, options, containingSourceFile) =>
-      literals.map((literal) => {
-        const mode = ts.getModeForUsageLocation(containingSourceFile, literal, options);
-        const resolution = ts.resolveModuleName(
-          literal.text, containingFile, options, host, cache, redirectedReference, mode,
-        );
-        const { resolvedModule } = resolution;
-        const entry = resolvedModule && !resolvedModule.isExternalLibraryImport
-          ? undefined
-          : workspacePackages.findEntry(literal.text, resolvedModule?.resolvedFileName);
-
-        return entry === undefined
-          ? resolution
-          : { resolvedModule: { resolvedFileName: join(root, entry), extension: extname(entry) } };
-      }),
-  };
+  return (literals, containingFile, redirectedReference, options, containingSourceFile) =>
+    literals.map((literal) => ts.resolveModuleName(
+      literal.text,
+      containingFile,
+      options,
+      host,
+      cache,
+      redirectedReference,
+      ts.getModeForUsageLocation(containingSourceFile, literal, options),
+    ));
 }
 
 function rememberIncrementalProgram(
@@ -1757,7 +1803,7 @@ function resolveModuleMember(
   contextsByFile: ReadonlyMap<string, AnalyzerContext>,
   hopsLeft = MAX_REEXPORT_HOPS,
 ): string | null | undefined {
-  return context.localSymbols.get(name) ?? resolveExportedSymbol(context, name, contextsByFile, hopsLeft);
+  return resolveExportedSymbol(context, name, contextsByFile, hopsLeft) ?? context.localSymbols.get(name);
 }
 
 function resolveExportedSymbol(
@@ -2760,7 +2806,7 @@ function resolveImport(
       targetKind: "Package" as const,
       targetName: packageName,
     }, {
-      targetFile: context.workspacePackages.findEntry(specifier, resolvedModule?.resolvedFileName),
+      targetFile: context.workspacePackages.findEntry(specifier, context.relativeFile, resolvedModule?.resolvedFileName),
     });
   }
 

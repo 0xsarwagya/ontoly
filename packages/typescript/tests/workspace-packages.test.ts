@@ -1,13 +1,20 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { analyzeTypeScriptProject, clearTypeScriptProgramCache, type TypeScriptProject } from "../src/index";
+import ts from "typescript";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  analyzeTypeScriptProject,
+  clearTypeScriptProgramCache,
+  createInMemoryCompilerHost,
+  type TypeScriptProject,
+} from "../src/index";
 import { WorkspacePackages } from "../src/workspace-packages";
 
 const FIXTURE_TIMEOUT_MS = 60_000;
 const APP_FILE = "apps/api/src/app.ts";
 const SOURCES: Readonly<Record<string, string>> = {
+  "package.json": JSON.stringify({ name: "acme", workspaces: ["packages/*", "libs/*"] }),
   "packages/shared/package.json": JSON.stringify({
     name: "@acme/shared",
     exports: {
@@ -15,9 +22,9 @@ const SOURCES: Readonly<Record<string, string>> = {
       "./utils/net": { import: "./dist/esm/utils/net.js" },
     },
   }),
-  "packages/shared/src/index.ts": "export * from './utils';\nexport * from './client';",
+  "packages/shared/src/index.ts": "export * from './utils';\nexport * from './client';\nfunction formatStep(): void {}\nformatStep();",
   "packages/shared/src/utils/index.ts": "export * from './steps';",
-  "packages/shared/src/utils/steps.ts": "export const isActionStep = (step: string): boolean => step === 'action';",
+  "packages/shared/src/utils/steps.ts": "export const isActionStep = (step: string): boolean => step === 'action';\nexport function formatStep(): void {}",
   "packages/shared/src/utils/net.ts": "export function isPrivateAddress(): boolean { return true; }",
   "packages/shared/src/client.ts": [
     "export class Client { static create(): Client { return new Client(); } send(): string { return ''; } }",
@@ -28,7 +35,7 @@ const SOURCES: Readonly<Record<string, string>> = {
   "libs/legacy/src/index.ts": "export function migrate(): void {}",
   "libs/other/src/client.ts": "export class Client { static create(): void {} }",
   [APP_FILE]: [
-    "import { Client as SharedClient, client, isActionStep, limits } from '@acme/shared';",
+    "import { Client as SharedClient, client, formatStep, isActionStep, limits } from '@acme/shared';",
     "import * as shared from '@acme/shared';",
     "import { isPrivateAddress } from '@acme/shared/utils/net';",
     "import { hidden } from '@acme/shared/utils/steps';",
@@ -37,6 +44,7 @@ const SOURCES: Readonly<Record<string, string>> = {
     "export function run(): void {",
     "  isActionStep('action');",
     "  shared.isActionStep('digest');",
+    "  formatStep();",
     "  isPrivateAddress();",
     "  hidden();",
     "  migrate();",
@@ -71,6 +79,7 @@ describe("calls into workspace packages that are not built", () => {
 
   it.each([
     ["a nested barrel", "isActionStep", "fn:packages/shared/src/utils/steps.ts:isActionStep"],
+    ["a re-export a private function shares its name with", "formatStep", "fn:packages/shared/src/utils/steps.ts:formatStep"],
     ["a namespace import", "shared.isActionStep", "fn:packages/shared/src/utils/steps.ts:isActionStep"],
     ["an exported subpath", "isPrivateAddress", "fn:packages/shared/src/utils/net.ts:isPrivateAddress"],
     ["main without exports", "migrate", "fn:libs/legacy/src/index.ts:migrate"],
@@ -92,36 +101,173 @@ describe("calls into workspace packages that are not built", () => {
   });
 });
 
+const ROOT_MANIFEST = { workspaces: ["packages/*"] };
+const IMPORTER = "packages/app/src/app.ts";
+
+type Manifests = Readonly<Record<string, object | string>>;
+
+function createWorkspacePackages(sources: readonly string[], manifests: Manifests): WorkspacePackages {
+  return new WorkspacePackages([IMPORTER, ...sources], (path) => {
+    const manifest = manifests[path];
+    return typeof manifest === "object" ? JSON.stringify(manifest) : manifest;
+  });
+}
+
 describe("workspace package entries", () => {
-  const findEntry = (manifests: Readonly<Record<string, object>>, specifier: string, resolvedFile?: string) =>
-    new WorkspacePackages(
-      ["a/src/index.ts", "a/src/forms/index.ts", "a/src/forms/date.ts", "b/index.js"],
-      (path) => manifests[path] && JSON.stringify(manifests[path]),
-    ).findEntry(specifier, resolvedFile);
+  const findEntry = (sources: readonly string[], manifest: object, specifier: string): string | undefined =>
+    createWorkspacePackages(
+      sources.map((source) => `packages/ui/${source}`),
+      { "package.json": ROOT_MANIFEST, "packages/ui/package.json": { name: "ui", ...manifest } },
+    ).findEntry(specifier, IMPORTER)?.slice("packages/ui/".length);
 
-  it("expands an export pattern", () => {
-    const manifests = { "a/package.json": { name: "a", exports: { "./*": "./dist/*.js" } } };
-    expect(findEntry(manifests, "a/forms/date")).toBe("a/src/forms/date.ts");
+  it.each([
+    ["an export pattern", ["src/forms/date.ts"], { exports: { "./*": "./dist/*.js" } }, "ui/forms/date", "src/forms/date.ts"],
+    ["a deep import without exports", ["src/forms/index.ts"], {}, "ui/build/forms", "src/forms/index.ts"],
+    ["index.js without an entry field", ["index.js"], {}, "ui", "index.js"],
+    ["a module format directory", ["src/index.ts"], { main: "build/main/index.js" }, "ui", "src/index.ts"],
+    [
+      "the source its conditions share",
+      ["src/index.ts", "src/types/index.ts"],
+      { exports: { types: "./dist/types/index.d.ts", default: "./dist/index.js" } },
+      "ui",
+      "src/index.ts",
+    ],
+    [
+      "the source condition before a guess",
+      ["src/index.ts", "src/main.ts"],
+      { exports: { ".": { types: "./dist/index.d.ts", source: "./src/main.ts", default: "./dist/index.js" } } },
+      "ui",
+      "src/main.ts",
+    ],
+    [
+      "the longest matching export pattern",
+      ["src/plain/a.server.ts", "src/server/a.ts"],
+      { exports: { "./*": "./dist/plain/*.js", "./*.server": "./dist/server/*.js" } },
+      "ui/a.server",
+      "src/server/a.ts",
+    ],
+  ])("finds %s", (_case, sources, manifest, specifier, entry) => {
+    expect(findEntry(sources, manifest, specifier)).toBe(entry);
   });
 
-  it("finds a deep import when the package has no exports", () => {
-    expect(findEntry({ "a/package.json": { name: "a" } }, "a/build/forms")).toBe("a/src/forms/index.ts");
+  it.each([
+    ["a file of the same name elsewhere", ["src/utils.ts"], { exports: { "./server": "./dist/server/utils.js" } }, "ui/server"],
+    ["the index for a generated entry", ["src/index.ts"], { exports: "./generated/client/index.js" }, "ui"],
+    ["a file outside the exported directory", ["src/button.ts"], { exports: { "./icons/*": "./dist/icons/*.js" } }, "ui/icons/button"],
+    ["the package root for a subpath", ["src/index.ts"], { exports: { "./types": "./dist/types/index.js" } }, "ui/types"],
+    ["an excluded subpath", ["src/internal/a.ts"], { exports: { "./*": "./dist/*.js", "./internal/*": null } }, "ui/internal/a"],
+    [
+      "one of several conditions that disagree",
+      ["src/browser.ts", "src/native.ts", "src/node.ts"],
+      { exports: { browser: "./dist/browser.js", "react-native": "./dist/native.js", default: "./dist/node.js" } },
+      "ui",
+    ],
+    [
+      "a condition when another has no source",
+      ["src/browser.ts"],
+      { exports: { browser: "./dist/browser.js", default: "./dist/node.js" } },
+      "ui",
+    ],
+  ])("never enters %s", (_case, sources, manifest, specifier) => {
+    expect(findEntry(sources, manifest, specifier)).toBeUndefined();
+  });
+});
+
+describe("workspace members", () => {
+  const findEntry = (directory: string, name: string, manifests: Manifests, resolvedFile?: string): string | undefined =>
+    createWorkspacePackages([`${directory}/index.ts`], {
+      [`${directory}/package.json`]: { name, version: "2.1.0" },
+      ...manifests,
+    }).findEntry(name, IMPORTER, resolvedFile);
+
+  it.each<readonly [string, Manifests]>([
+    ["package.json workspaces", { "package.json": ROOT_MANIFEST }],
+    ["the packages of a workspaces object", { "package.json": { workspaces: { packages: ["packages/**"] } } }],
+    ["pnpm-workspace.yaml", { "package.json": {}, "pnpm-workspace.yaml": "packages:\n  # all\n  - 'packages/*' # here\ncatalog:\n  - x\n" }],
+    ["an inline pnpm-workspace.yaml list", { "package.json": {}, "pnpm-workspace.yaml": 'packages: ["packages/{ui,app}"]\n' }],
+    ["a workspace: dependency", { "package.json": ROOT_MANIFEST, "packages/app/package.json": { dependencies: { ui: "workspace:^" } } }],
+    ["a version range it satisfies", { "package.json": ROOT_MANIFEST, "packages/app/package.json": { dependencies: { ui: "^2.0.0" } } }],
+  ])("come from %s", (_case, manifests) => {
+    expect(findEntry("packages/ui", "ui", manifests)).toBe("packages/ui/index.ts");
   });
 
-  it("never enters the package root for a subpath", () => {
-    const manifests = { "a/package.json": { name: "a", exports: { "./jsx": "./dist/jsx/index.js" } } };
-    expect(findEntry(manifests, "a/jsx")).toBeUndefined();
+  it.each<readonly [string, string, string, Manifests]>([
+    ["a package outside a workspace", "tools/ui", "ui", { "package.json": {} }],
+    ["a package no pattern lists", "test/fixtures/express", "express", { "package.json": ROOT_MANIFEST }],
+    ["a manifest nested in a member", "packages/app/src/config", "config", { "package.json": ROOT_MANIFEST }],
+    ["an excluded package", "packages/ui", "ui", { "package.json": { workspaces: ["packages/*", "!packages/ui"] } }],
+    ["a Node builtin", "packages/path", "path", { "package.json": ROOT_MANIFEST }],
+    [
+      "a declared third-party dependency",
+      "packages/express",
+      "express",
+      { "package.json": ROOT_MANIFEST, "packages/app/package.json": { dependencies: { express: "^4.18.0" } } },
+    ],
+    ["a name two members share", "packages/ui", "ui", { "package.json": ROOT_MANIFEST, "packages/app/package.json": { name: "ui" } }],
+  ])("never include %s", (_case, directory, name, manifests) => {
+    expect(findEntry(directory, name, manifests)).toBeUndefined();
   });
 
-  it("falls back to index.js without an entry field", () => {
-    expect(findEntry({ "b/package.json": { name: "b" } }, "b")).toBe("b/index.js");
+  it("give way to an installed package of the same name", () => {
+    expect(findEntry("packages/ui", "ui", { "package.json": ROOT_MANIFEST }, "/repo/node_modules/ui/index.d.ts")).toBeUndefined();
+  });
+});
+
+describe("custom compiler hosts", () => {
+  const HOST_ROOT = "/virtual";
+  const HOST_SOURCES: Readonly<Record<string, string>> = {
+    "/virtual/src/a.ts": "export class Client { send(): void {} }\nexport const client = new Client();",
+    "/virtual/src/b.ts": "import * as a from '~virtual';\nexport function run(): void { a.client.send(); }",
+  };
+
+  const IN_MEMORY_SOURCES = {
+    listFiles: () => ["src/a.ts", "src/b.ts"],
+    hasFile: (path: string) => HOST_SOURCES[`${HOST_ROOT}/${path}`] !== undefined,
+    readFile: (path: string) => HOST_SOURCES[`${HOST_ROOT}/${path}`],
+  };
+
+  /** Keeps its files in a private field, so its methods only work when called on the host itself. */
+  class ClassHost implements ts.CompilerHost {
+    readonly #sources = HOST_SOURCES;
+
+    getSourceFile(file: string, languageVersion: ts.ScriptTarget): ts.SourceFile | undefined {
+      const text = this.readFile(file);
+      return text === undefined ? undefined : ts.createSourceFile(file, text, languageVersion, true);
+    }
+
+    getDefaultLibFileName(): string { return "/virtual/lib.d.ts"; }
+    writeFile(): void {}
+    getCurrentDirectory(): string { return HOST_ROOT; }
+    getCanonicalFileName(file: string): string { return file; }
+    useCaseSensitiveFileNames(): boolean { return true; }
+    getNewLine(): string { return "\n"; }
+    fileExists(file: string): boolean { return this.#sources[file] !== undefined; }
+    readFile(file: string): string | undefined { return this.#sources[file]; }
+  }
+
+  const resolveVirtual = (name: string): ts.ResolvedModuleFull | undefined =>
+    name === "~virtual" ? { resolvedFileName: "/virtual/src/a.ts", extension: ts.Extension.Ts } : undefined;
+
+  const findSendTarget = (host: ts.CompilerHost): string | undefined =>
+    analyzeTypeScriptProject({ root: HOST_ROOT, files: Object.keys(HOST_SOURCES), host })
+      .calls.find((call) => call.expression === "a.client.send")?.targetId;
+
+  it("keeps the methods of a class bound to it", () => {
+    expect(() => findSendTarget(new ClassHost())).not.toThrow();
   });
 
-  it("leaves a name two packages share unresolved", () => {
-    expect(findEntry({ "a/package.json": { name: "a" }, "b/package.json": { name: "a" } }, "a")).toBeUndefined();
+  it("resolves modules with the host's resolveModuleNameLiterals", () => {
+    const resolveModuleNameLiterals = vi.fn((literals: readonly ts.StringLiteralLike[]) =>
+      literals.map(({ text }) => ({ resolvedModule: resolveVirtual(text) })));
+    findSendTarget(Object.assign(createInMemoryCompilerHost(HOST_ROOT, IN_MEMORY_SOURCES), { resolveModuleNameLiterals }));
+
+    expect(resolveModuleNameLiterals).toHaveBeenCalled();
   });
 
-  it("prefers an installed package of the same name", () => {
-    expect(findEntry({ "a/package.json": { name: "a" } }, "a", "/repo/node_modules/a/index.d.ts")).toBeUndefined();
+  it("resolves modules with the host's resolveModuleNames", () => {
+    const resolveModuleNames = vi.fn((names: string[]) => names.map(resolveVirtual));
+    findSendTarget(Object.assign(createInMemoryCompilerHost(HOST_ROOT, IN_MEMORY_SOURCES), { resolveModuleNames }));
+
+    expect(resolveModuleNames).toHaveBeenCalled();
   });
 });
