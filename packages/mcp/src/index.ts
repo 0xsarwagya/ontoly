@@ -31,7 +31,7 @@ import {
   type HistoryArtifact,
   type NodeHistory,
 } from "@0xsarwagya/ontoly-enhancer-history";
-import { createQueryEngine, type GraphTraversal, type QueryEngine } from "@0xsarwagya/ontoly-query";
+import { createQueryEngine, listLikelyCandidates, type GraphTraversal, type QueryEngine } from "@0xsarwagya/ontoly-query";
 
 export * from "./json-rpc";
 
@@ -861,7 +861,7 @@ function resolveNode(
   }
 
   if (typedMatches.length > 1) {
-    throw ambiguousNodeError(value, typedMatches);
+    throw ambiguousNodeError(query, value, typedMatches);
   }
 
   if (matches.length === 1 && matches[0]) {
@@ -872,7 +872,7 @@ function resolveNode(
   }
 
   if (matches.length > 1) {
-    throw ambiguousNodeError(value, matches);
+    throw ambiguousNodeError(query, value, matches);
   }
 
   throw new McpCapabilityError({
@@ -981,15 +981,19 @@ function invalidNodeTypeError(
   });
 }
 
-function ambiguousNodeError(value: string, matches: readonly SoftwareGraphNode[]): McpCapabilityError {
+function ambiguousNodeError(query: QueryEngine, value: string, matches: readonly SoftwareGraphNode[]): McpCapabilityError {
+  const candidates = listLikelyCandidates(query, value, matches);
   return new McpCapabilityError({
     code: "MCP_AMBIGUOUS_NODE",
     explanation: `Node query "${value}" matched ${matches.length} nodes.`,
     expectedSchema: {
       id: "stable node id",
-      candidates: matches.slice(0, 20).map(serializeNode),
+      candidateCount: candidates.total,
+      candidates: candidates.nodes.map(serializeNode),
     },
-    suggestedFix: "Retry with one of the candidate stable ids.",
+    suggestedFix: candidates.total > candidates.nodes.length
+      ? `Retry with one of the ${candidates.nodes.length} most likely stable ids, or a qualified name such as Class.method. InspectFile lists the ids in a file.`
+      : "Retry with one of the candidate stable ids.",
   });
 }
 

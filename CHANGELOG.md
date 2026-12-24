@@ -2,6 +2,18 @@
 
 All notable Ontoly changes are tracked here.
 
+## Unreleased
+
+### Changed
+
+- **Read commands no longer build a missing graph.** `ontoly query`, `search`, `impact` and every other command that reads a graph compiled the whole repository in memory when there was none, which took over 6 minutes on a 13,662-file monorepo and then crashed. They now fail at once with `ONTOLY2002`, exit code 1 and the `ontoly build` command to run; a graph that cannot be read gives `ONTOLY2003`. `ontoly mcp` still builds one at start, as documented. `coverage`, `semantics`, `history` and `enhancer` find the graph `ontoly build` wrote even when `--output` sends their own artifacts elsewhere.
+- **Errors are JSON with `--json`.** A failed command also prints `{"error": {"code", "message", "suggestion", "docs"}}` on stdout. The text on stderr is unchanged.
+
+### Fixed
+
+- **An ambiguous name lists ten candidates, not all of them.** `ontoly query callers Create` printed 257 KB of ids on a large repository. Commands and MCP tools now give the ten most likely, the total and how to narrow the name. The most likely are exact names first, then source before tests, then the most connected. JSON output adds `candidateCount`.
+- **Queries on large graphs use less CPU, with the same results.** Query indexes are built only when read, free-text matching normalizes only nodes that can match, large artifacts are decoded in one step, and `impact` on an exact id or name skips the semantic index. `stats` and `architecture` no longer slow down with the square of the graph size.
+
 ## 1.4.1
 
 ### Fixed

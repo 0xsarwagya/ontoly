@@ -7,6 +7,8 @@ import type {
 } from "@0xsarwagya/ontoly-core";
 import { CALL_SITES_METADATA_KEY, compareCodeUnits } from "@0xsarwagya/ontoly-core";
 
+export { describeCandidates, listLikelyCandidates, MAX_NODE_CANDIDATES, type NodeCandidates } from "./candidates";
+
 export type TraversalDirection = "inbound" | "outbound" | "both";
 export type TraversalStrategy = "breadth-first" | "depth-first";
 
@@ -287,42 +289,28 @@ export function createQueryEngine(graph: SoftwareGraph): QueryEngine {
   return engine;
 }
 
+/** Each index is built the first time it is read: a query uses two or three of them, and each costs a pass over the graph. */
 export function buildQueryIndexes(graph: SoftwareGraph): QueryIndexes {
-  const nodeById = new Map<string, SoftwareGraphNode>();
-  const nodesByKind = new Map<NodeType, SoftwareGraphNode[]>();
-  const nodesByName = new Map<string, SoftwareGraphNode[]>();
-  const nodesByFile = new Map<string, SoftwareGraphNode[]>();
-  const edgeById = new Map<string, SoftwareGraphEdge>();
-  const edgesByType = new Map<RelationshipType, SoftwareGraphEdge[]>();
-  const incomingByNodeId = new Map<string, SoftwareGraphEdge[]>();
-  const outgoingByNodeId = new Map<string, SoftwareGraphEdge[]>();
-
-  for (const node of graph.nodes) {
-    nodeById.set(node.id, node);
-    push(nodesByKind, node.type, node);
-    push(nodesByName, node.name, node);
-
-    if (node.file) {
-      push(nodesByFile, node.file, node);
-    }
-  }
-
-  for (const edge of graph.edges) {
-    edgeById.set(edge.id, edge);
-    push(edgesByType, edge.type, edge);
-    push(outgoingByNodeId, edge.from, edge);
-    push(incomingByNodeId, edge.to, edge);
-  }
+  const readNodes = memoize(() => inOrder(graph.nodes, compareNodes));
+  const readEdges = memoize(() => inOrder(graph.edges, compareEdges));
+  const readNodeById = memoize(() => new Map(graph.nodes.map((node) => [node.id, node] as const)));
+  const readNodesByKind = memoize(() => groupBy(readNodes(), (node) => node.type));
+  const readNodesByName = memoize(() => groupBy(readNodes(), (node) => node.name));
+  const readNodesByFile = memoize(() => groupBy(readNodes(), (node) => node.file || undefined));
+  const readEdgeById = memoize(() => new Map(graph.edges.map((edge) => [edge.id, edge] as const)));
+  const readEdgesByType = memoize(() => groupBy(readEdges(), (edge) => edge.type));
+  const readIncoming = memoize(() => groupBy(readEdges(), (edge) => edge.to));
+  const readOutgoing = memoize(() => groupBy(readEdges(), (edge) => edge.from));
 
   return {
-    nodeById,
-    nodesByKind: sortMapValues(nodesByKind, compareNodes),
-    nodesByName: sortMapValues(nodesByName, compareNodes),
-    nodesByFile: sortMapValues(nodesByFile, compareNodes),
-    edgeById,
-    edgesByType: sortMapValues(edgesByType, compareEdges),
-    incomingByNodeId: sortMapValues(incomingByNodeId, compareEdges),
-    outgoingByNodeId: sortMapValues(outgoingByNodeId, compareEdges),
+    get nodeById() { return readNodeById(); },
+    get nodesByKind() { return readNodesByKind(); },
+    get nodesByName() { return readNodesByName(); },
+    get nodesByFile() { return readNodesByFile(); },
+    get edgeById() { return readEdgeById(); },
+    get edgesByType() { return readEdgesByType(); },
+    get incomingByNodeId() { return readIncoming(); },
+    get outgoingByNodeId() { return readOutgoing(); },
   };
 }
 
@@ -387,11 +375,12 @@ function findNodes(indexes: QueryIndexes, options?: string | FindOptions): reado
       return sortedNodes(byName);
     }
 
-    return sortedNodes([...indexes.nodeById.values()].filter((node) => matchesQuery(node, options)));
+    return sortedNodes([...indexes.nodeById.values()].filter(createQueryMatcher(options)));
   }
 
   const candidates = candidateNodes(indexes, options);
   const type = options.kind ?? options.type;
+  const matchesText = options.query ? createQueryMatcher(options.query) : undefined;
 
   return sortedNodes(candidates.filter((node) => {
     if (options.id && node.id !== options.id) {
@@ -410,7 +399,7 @@ function findNodes(indexes: QueryIndexes, options?: string | FindOptions): reado
       return false;
     }
 
-    if (options.query && !matchesQuery(node, options.query)) {
+    if (matchesText && !matchesText(node)) {
       return false;
     }
 
@@ -498,7 +487,7 @@ function resolveNodes(
     return named;
   }
 
-  return bestCandidates(nodes.filter((node) => matchesQuery(node, target)));
+  return bestCandidates(nodes.filter(createQueryMatcher(target)));
 }
 
 function memberName(node: SoftwareGraphNode): string | undefined {
@@ -617,8 +606,11 @@ function performWalk(
     { nodeId: startId, depth: 0 },
   ];
 
-  while (queue.length > 0) {
-    const item = options.strategy === "depth-first" ? queue.pop() : queue.shift();
+  let nextIndex = 0;
+
+  while (nextIndex < queue.length) {
+    // Read by position: shift() moves the whole rest of a large queue on every call.
+    const item = options.strategy === "depth-first" ? queue.pop() : queue[nextIndex++];
 
     if (!item || item.depth > options.depth) {
       continue;
@@ -690,13 +682,8 @@ function performShortestPath(
   const seen = new Set([fromId]);
   const previous = new Map<string, { readonly nodeId: string; readonly edge: SoftwareGraphEdge }>();
 
-  while (queue.length > 0) {
-    const current = queue.shift();
-
-    if (!current) {
-      continue;
-    }
-
+  // Visits the ids pushed while it runs, too.
+  for (const current of queue) {
     if (current === toId) {
       return reconstructPath(indexes, fromId, toId, previous);
     }
@@ -822,12 +809,8 @@ function performConnectedComponents(
     const queue = [node.id];
     seen.add(node.id);
 
-    while (queue.length > 0) {
-      const current = queue.shift();
-      if (!current) {
-        continue;
-      }
-
+    // Visits the ids pushed while it runs, too.
+    for (const current of queue) {
       const currentNode = indexes.nodeById.get(current);
       if (currentNode) {
         component.push(currentNode);
@@ -1186,13 +1169,8 @@ function shortestDistances(indexes: QueryIndexes, startId: string): ReadonlyMap<
   const distances = new Map([[startId, 0]]);
   const queue = [startId];
 
-  while (queue.length > 0) {
-    const current = queue.shift();
-
-    if (!current) {
-      continue;
-    }
-
+  // Visits the ids pushed while it runs, too.
+  for (const current of queue) {
     for (const edge of adjacentEdges(indexes, current, "both")) {
       for (const nextId of nextNodeIds(edge, current, "both")) {
         if (!distances.has(nextId)) {
@@ -1273,37 +1251,23 @@ function stableWalkKey(options: WalkOptions): string {
   ].join("|");
 }
 
-function matchesQuery(node: SoftwareGraphNode, query: string): boolean {
-  const normalizedQuery = normalizeSearchText(query);
+// A node matches when its text holds every word of the query. Normalizing the text is the slow part of a free-text
+// scan. It only splits words apart, so a node whose lower-cased text lacks a word is ruled out without it.
+function createQueryMatcher(query: string): (node: SoftwareGraphNode) => boolean {
+  const words = searchTokens(normalizeSearchText(query));
 
-  if (!normalizedQuery) {
-    return true;
-  }
+  return (node) => {
+    if (words.length === 0) {
+      return true;
+    }
 
-  const haystacks = searchHaystacks(node);
-
-  if (haystacks.some((haystack) => haystack.includes(normalizedQuery))) {
-    return true;
-  }
-
-  const queryTokens = searchTokens(normalizedQuery);
-
-  if (queryTokens.length === 0) {
-    return false;
-  }
-
-  return haystacks.some((haystack) => queryTokens.every((token) => haystack.includes(token)));
+    const text = `${node.id} ${node.name} ${node.type} ${node.file ?? ""} ${metadataSearchText(node.metadata)}`;
+    return includesEvery(text.toLowerCase(), words) && includesEvery(normalizeSearchText(text), words);
+  };
 }
 
-function searchHaystacks(node: SoftwareGraphNode): readonly string[] {
-  return [
-    normalizeSearchText(node.id),
-    normalizeSearchText(node.name),
-    normalizeSearchText(node.type),
-    normalizeSearchText(node.file ?? ""),
-    normalizeSearchText(`${node.name} ${node.type}`),
-    normalizeSearchText(`${node.id} ${node.name} ${node.type} ${node.file ?? ""} ${metadataSearchText(node.metadata)}`),
-  ].filter(Boolean);
+function includesEvery(text: string, words: readonly string[]): boolean {
+  return words.every((word) => text.includes(word));
 }
 
 function normalizeSearchText(value: string): string {
@@ -1371,16 +1335,38 @@ function countValues(values: readonly string[]): Record<string, number> {
 }
 
 function push<K, V>(map: Map<K, V[]>, key: K, value: V): void {
-  const values = map.get(key) ?? [];
-  values.push(value);
-  map.set(key, values);
+  const values = map.get(key);
+
+  if (values) {
+    values.push(value);
+  } else {
+    map.set(key, [value]);
+  }
 }
 
-function sortMapValues<K, V>(
-  map: ReadonlyMap<K, readonly V[]>,
-  compare: (left: V, right: V) => number,
-): ReadonlyMap<K, readonly V[]> {
-  return new Map([...map.entries()].map(([key, values]) => [key, [...values].sort(compare)] as const));
+function groupBy<K, V>(values: readonly V[], readKey: (value: V) => K | undefined): ReadonlyMap<K, readonly V[]> {
+  const groups = new Map<K, V[]>();
+
+  for (const value of values) {
+    const key = readKey(value);
+
+    if (key !== undefined) {
+      push(groups, key, value);
+    }
+  }
+
+  return groups;
+}
+
+/** Compiled graphs are already in id order, which one pass confirms. */
+function inOrder<V>(values: readonly V[], compare: (left: V, right: V) => number): readonly V[] {
+  const isOrdered = values.every((value, index) => index === 0 || compare(values[index - 1] as V, value) <= 0);
+  return isOrdered ? values : [...values].sort(compare);
+}
+
+function memoize<T extends object>(create: () => T): () => T {
+  let created: T | undefined;
+  return () => (created ??= create());
 }
 
 function sortedNodes(nodes: readonly SoftwareGraphNode[]): readonly SoftwareGraphNode[] {

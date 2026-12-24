@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { createEdgeId, createSoftwareGraph, type SoftwareGraph, type SoftwareGraphNode } from "@0xsarwagya/ontoly-core";
-import { createQueryEngine, exportGraph } from "../src/index";
+import {
+  buildQueryIndexes,
+  createQueryEngine,
+  describeCandidates,
+  exportGraph,
+  listLikelyCandidates,
+} from "../src/index";
 
 const HARNESS = "qa/harness/sleepiz-daily-backfill/run.mjs";
 const SERVICE = "src/sleepiz-backfill/sleepiz-backfill.service.ts";
@@ -303,4 +309,44 @@ function edge(type: Parameters<typeof createEdgeId>[0], from: string, to: string
     from,
     to,
   };
+}
+
+describe("likely candidates", () => {
+  const decoys = Array.from({ length: 12 }, (_, index) => candidateNode(`src/create-${index}/index.ts`, `helper${index}`));
+  const inTest = candidateNode("src/a.test.ts", "create");
+  const isolated = candidateNode("src/b.ts", "create");
+  const connected = candidateNode("src/c.ts", "create");
+  const otherCase = candidateNode("src/d.ts", "Create");
+  const graph = createSoftwareGraph({
+    repository: { root: "/repo", name: "candidates" },
+    nodes: [...decoys, inTest, isolated, connected, otherCase],
+    edges: [{ id: createEdgeId("CALLS", inTest.id, connected.id), type: "CALLS", from: inTest.id, to: connected.id, evidence: [] }],
+    fileCount: 16,
+  });
+  const candidates = listLikelyCandidates(createQueryEngine(graph), "create", graph.nodes);
+
+  it("ranks exact names, then source over tests, then connected nodes", () => {
+    expect(candidates.nodes.slice(0, 4).map((node) => node.id)).toEqual([connected.id, isolated.id, inTest.id, otherCase.id]);
+  });
+
+  it("caps the list and says how many matched", () => {
+    expect(describeCandidates(candidates)).toMatch(/^The 10 most likely of 16 stable ids: /);
+  });
+
+  it("keeps the order of a list short enough to show whole", () => {
+    expect(listLikelyCandidates(createQueryEngine(graph), "create", [isolated, connected]).nodes).toEqual([isolated, connected]);
+  });
+});
+
+describe("query indexes", () => {
+  it("sorts a graph that is not in id order", () => {
+    const graph = fixtureGraph();
+    const reversed = { ...graph, nodes: [...graph.nodes].reverse(), edges: [...graph.edges].reverse() };
+
+    expect(buildQueryIndexes(reversed).nodesByKind.get("Module")).toEqual(buildQueryIndexes(graph).nodesByKind.get("Module"));
+  });
+});
+
+function candidateNode(file: string, name: string): SoftwareGraphNode {
+  return { id: `fn:${file}:${name}`, type: "Function", name, file };
 }
