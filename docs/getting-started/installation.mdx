@@ -71,7 +71,8 @@ export default {
 
 Ontoly loads `ontoly.config.ts` (or `.mts`, `.mjs`, `.js`) from the repository root. The type-only
 import keeps it loadable when the CLI is installed globally, and a TypeScript config needs Node.js
-22.18 or later.
+22.18 or later. A config that calls `process.chdir()` cannot load during `ontoly build`: Ontoly warns and
+builds with the default config.
 
 Inside a Git work tree, Ontoly indexes what Git does: tracked files, plus untracked files that are
 not ignored. Nested repositories, such as worktrees checked out inside the tree, are skipped.
