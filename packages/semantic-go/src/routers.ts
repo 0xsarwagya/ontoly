@@ -1,21 +1,19 @@
-import {
-  NIL_VALUE,
-  UNKNOWN_VALUE,
-  type GoProject,
-  type GoValue,
-  type GoValueId,
-} from "@0xsarwagya/ontoly-go";
+import { UNKNOWN_VALUE, type GoProject, type GoValueId } from "@0xsarwagya/ontoly-go";
 import { isTestFile } from "./packages";
-import type { GoEntity, GoResolver } from "./resolution";
+import { GoPathReader } from "./path-reader";
+import type { GoResolver, GoType } from "./resolution";
+import { combinePaths, findRouterFramework, type GoPathText, type GoRouterFramework } from "./router-paths";
 import {
-  combinePaths,
-  findRouterFramework,
-  type GoPathText,
-  type GoRouterFramework,
-  type PathJoiner,
-} from "./router-paths";
+  describeEntries,
+  NOT_ENTERED,
+  OutcomeMemo,
+  restoreEntries,
+  type EnteringCalls,
+  type Outcome,
+} from "./trace-outcomes";
+import { append, findFunctionDeclaration, GoValueIndex } from "./value-index";
+import { GoValueTracer, type GoParameterValue } from "./value-tracer";
 
-const MAX_VALUE_HOPS = 64;
 const PREFIXING_METHODS = new Set(["Group", "Route"]);
 /** Methods that return the router they are called on, or one with the same prefix. */
 const CHAINING_METHODS = new Set([
@@ -23,17 +21,17 @@ const CHAINING_METHODS = new Set([
 ]);
 const MOUNTING_METHODS = new Set(["Mount", "Use"]);
 
-/** The call through which each function on the way was entered; a function may be entered from several places. */
-type EnteringCalls = ReadonlyMap<string, number>;
-
-interface Outcome<T> {
+/** One router made at run time. A constructor call in a function makes one for each call of that function. */
+interface RouterInstance {
+  readonly constructorCall: number;
   readonly entered: EnteringCalls;
-  readonly found: T;
 }
 
 export interface GoRouterPrefix extends GoPathText {
   /** Known when the router was traced to a value of that framework. */
   readonly framework?: GoRouterFramework | undefined;
+  /** Known for a whole router that is not mounted, not for a group. */
+  readonly instance?: RouterInstance | undefined;
 }
 
 export interface GoRegisteredRoute {
@@ -41,158 +39,190 @@ export interface GoRegisteredRoute {
   readonly path: GoPathText;
 }
 
-interface ArgumentUse {
+interface Mount {
   readonly callIndex: number;
-  readonly position: number;
+  /** How the function that mounts the router was entered. */
+  readonly entered: EnteringCalls;
+  readonly instance: RouterInstance;
 }
 
-type ParameterValue = Extract<GoValue, { kind: "parameter" }>;
+type RouterOutcomes = readonly Outcome<GoRouterPrefix>[];
 
-/** Follows routers through variables, fields, groups, mounts and function calls to the prefixes they serve under. */
+/** Finds the routes a project registers. Tests mount production routers in ways of their own, so only tests see those. */
 export class GoRouterTracer {
   readonly #project: GoProject;
   readonly #resolver: GoResolver;
-  readonly #callsByFunction = new Map<string, number[]>();
-  /** Where a function or function literal is passed as an argument. */
-  readonly #usesByFunction = new Map<string, ArgumentUse[]>();
-  readonly #fieldValues = new Map<string, GoValueId[]>();
-  readonly #packageValues = new Map<string, GoValueId[]>();
-  readonly #returnedValues = new Map<string, (readonly GoValueId[])[]>();
-  /** Mount calls by the constructor call that made the mounted router. */
-  readonly #mountsByConstructor = new Map<number, number[]>();
-  /** Parameters and mounted routers being followed, so a recursive one is not followed again. */
-  readonly #followed = new Set<string | number>();
+  #production: RouterScope | undefined;
+  #tests: RouterScope | undefined;
 
   constructor(project: GoProject, resolver: GoResolver) {
     this.#project = project;
     this.#resolver = resolver;
-    this.#indexCalls();
-    this.#indexStoredValues();
-    for (const { owner, values } of project.flow.returns) append(this.#returnedValues, owner, values);
-    project.calls.forEach((call, callIndex) => {
-      if (call.methodName && MOUNTING_METHODS.has(call.methodName)) this.#indexMount(callIndex);
-    });
   }
 
   /** Every prefix and path a call such as `group.GET("/users", list)` registers. */
   listRoutes(callIndex: number): readonly GoRegisteredRoute[] {
-    const router = this.#findReceiver(callIndex);
-    const path = this.#project.flow.calls[callIndex]?.arguments[0];
+    if (isTestFile(this.#project.calls[callIndex]?.file ?? "")) {
+      this.#tests ??= new RouterScope(this.#project, this.#resolver, () => true);
+      return this.#tests.listRoutes(callIndex);
+    }
+    this.#production ??= new RouterScope(this.#project, this.#resolver, (file) => !isTestFile(file));
+    return this.#production.listRoutes(callIndex);
+  }
+}
+
+/** Follows routers through variables, fields, groups, mounts and function calls to the prefixes they serve under. */
+class RouterScope {
+  readonly #project: GoProject;
+  readonly #resolver: GoResolver;
+  readonly #index: GoValueIndex;
+  readonly #tracer: GoValueTracer;
+  readonly #paths: GoPathReader;
+  readonly #memo: OutcomeMemo<GoRouterPrefix>;
+  /** Mounts by the constructor call that made the mounted router. */
+  #mounts: ReadonlyMap<number, readonly Mount[]> = new Map();
+
+  constructor(project: GoProject, resolver: GoResolver, includesFile: (file: string) => boolean) {
+    this.#project = project;
+    this.#resolver = resolver;
+    this.#index = new GoValueIndex(project, resolver, includesFile);
+    this.#tracer = new GoValueTracer(project, resolver, this.#index);
+    this.#paths = new GoPathReader(project, this.#tracer);
+    this.#memo = new OutcomeMemo(this.#tracer.budget);
+    this.#mounts = this.#findMounts(includesFile);
+    // Prefixes read so far do not count the mounts.
+    this.#memo.clear();
+  }
+
+  listRoutes(callIndex: number): readonly GoRegisteredRoute[] {
+    const router = this.#tracer.findReceiver(callIndex);
+    const path = this.#tracer.findArgument(callIndex, 0);
     if (router === undefined || path === undefined) return [];
-    return this.#readRouter(router, new Map(), 0).flatMap(({ entered, found: prefix }) => {
+
+    this.#tracer.budget.restart();
+    // A method of the repository can register its path anywhere, whatever router its type embeds.
+    const isWrapper = findFunctionDeclaration(this.#resolver.resolveCallee(callIndex)) !== undefined;
+    const prefixes = isWrapper ? this.#nameUnresolved(router, NOT_ENTERED) : this.#readRouter(router, NOT_ENTERED, 0);
+    return prefixes.flatMap(({ entered, found: prefix }) => {
       // Anything may have a method named `Get`; only a known router is worth following its path to every caller.
-      if (!prefix.framework && this.#project.flow.values[path]?.kind !== "text") return [];
-      return this.#readText(path, entered, 0).map((outcome) => ({ prefix, path: outcome.found }));
+      if (!prefix.framework && this.#tracer.findValue(path)?.kind !== "text") return [];
+      return this.#paths.read(path, entered, 0).map((outcome) => ({ prefix, path: outcome.found }));
     });
   }
 
-  #indexCalls(): void {
-    this.#project.flow.calls.forEach((call, callIndex) => {
-      const functionId = findFunctionId(this.#resolver.resolveCallee(callIndex));
-      if (functionId) append(this.#callsByFunction, functionId, callIndex);
-      call.arguments.forEach((argument, position) => {
-        const value = this.#project.flow.values[argument];
-        const passedId = value?.kind === "function" ? value.owner : findFunctionId(this.#resolver.resolve(argument));
-        if (passedId) append(this.#usesByFunction, passedId, { callIndex, position });
-      });
+  #findMounts(includesFile: (file: string) => boolean): ReadonlyMap<number, readonly Mount[]> {
+    const mounts = new Map<number, Mount[]>();
+    this.#project.calls.forEach(({ file, methodName }, callIndex) => {
+      const mounted = this.#tracer.findArgument(callIndex, 1);
+      if (!methodName || !MOUNTING_METHODS.has(methodName) || !includesFile(file) || mounted === undefined) return;
+      this.#tracer.budget.restart();
+      for (const { entered, found: { instance } } of this.#readRouter(mounted, NOT_ENTERED, 0)) {
+        if (instance) append(mounts, instance.constructorCall, { callIndex, entered, instance });
+      }
     });
+    return mounts;
   }
 
-  #indexStoredValues(): void {
-    const { packageValues, assignments, fieldValues } = this.#project.flow;
-    for (const { file, name, value } of packageValues) {
-      const packageId = this.#resolver.findPackageId(file);
-      if (packageId) append(this.#packageValues, `${packageId}\0${name}`, value);
-    }
-    for (const { target, value } of assignments) {
-      const entity = this.#resolver.resolve(target);
-      if (entity.kind === "field" && entity.structId) append(this.#fieldValues, `${entity.structId}\0${entity.name}`, value);
-      if (entity.kind === "packageValue") append(this.#packageValues, `${entity.package.id}\0${entity.name}`, value);
-    }
-    for (const { structType, field, value } of fieldValues) {
-      const structId = this.#resolver.findStructId(structType);
-      if (structId) append(this.#fieldValues, `${structId}\0${field}`, value);
-    }
+  #readRouter(router: GoValueId, entered: EnteringCalls, hops: number): RouterOutcomes {
+    const valueId = this.#skipChaining(router);
+    const type = this.#resolver.typeOf(this.#resolver.resolve(valueId));
+    const framework = findFrameworkOfType(type);
+    if (type.kind === "external" && framework?.rootTypes.has(type.name)) return [{ entered, found: { text: "", framework } }];
+
+    const unresolved = this.#nameUnresolved(valueId, entered);
+    if (this.#tracer.isTooFar(hops)) return unresolved;
+    return this.#memo.read(`${valueId} ${describeEntries(entered)}`, unresolved, () =>
+      this.#traceRouter(valueId, type, entered, hops + 1));
   }
 
-  #indexMount(callIndex: number): void {
-    const mounted = this.#project.flow.calls[callIndex]?.arguments[1];
-    const constructorCall = mounted === undefined ? undefined : this.#findConstructorCall(mounted, 0);
-    if (constructorCall !== undefined) append(this.#mountsByConstructor, constructorCall, callIndex);
+  #traceRouter(valueId: GoValueId, type: GoType, entered: EnteringCalls, hops: number): RouterOutcomes {
+    const value = this.#tracer.findValue(valueId);
+    if (value?.kind === "call") return this.#readCall(value.callIndex, 0, entered, hops);
+    if (value?.kind === "result") {
+      const operand = this.#tracer.findValue(value.operand);
+      return operand?.kind === "call" ? this.#readCall(operand.callIndex, value.index, entered, hops) : [];
+    }
+    if (value?.kind === "parameter") return canHoldRouter(type) ? this.#readParameter(value, entered, hops) : [];
+
+    const embedded = this.#readEmbeddedRouter(valueId, type, entered, hops);
+    if (embedded) return embedded;
+    const object = this.#index.findObject(valueId);
+    if (object === undefined) return [];
+    return value?.kind === "selection" && this.#resolver.resolve(valueId).kind === "field"
+      ? this.#tracer.readField(value.operand, object, entered, (field, creator) => this.#readRouter(field, creator, hops))
+      : this.#readRouter(object, entered, hops);
   }
 
-  #findConstructorCall(valueId: GoValueId, hops: number): number | undefined {
-    const value = this.#project.flow.values[valueId];
-    if (hops > MAX_VALUE_HOPS || !value) return undefined;
-    if (value.kind !== "call") {
-      const stored = this.#findStoredValue(valueId);
-      return stored === undefined ? undefined : this.#findConstructorCall(stored, hops + 1);
-    }
-    if (this.#findConstructedFramework(value.callIndex)) return value.callIndex;
-    const functionId = findFunctionId(this.#resolver.resolveCallee(value.callIndex));
-    const returned = functionId ? this.#findReturnedValue(functionId, 0) : undefined;
-    return returned === undefined ? undefined : this.#findConstructorCall(returned, hops + 1);
+  // `type Server struct{ *gin.Engine }` serves the routes of its engine.
+  #readEmbeddedRouter(valueId: GoValueId, type: GoType, entered: EnteringCalls, hops: number): RouterOutcomes | undefined {
+    const struct = this.#resolver.findStruct(type);
+    if (!struct) return undefined;
+    const routers = struct.fields.filter((field) => field.embedded).flatMap((field) => {
+      const fieldType = this.#resolver.resolveType({ ...struct.scope, text: field.type });
+      const framework = findFrameworkOfType(fieldType);
+      return framework && fieldType.kind === "external" ? [{ field, framework, typeName: fieldType.name }] : [];
+    });
+    const [router, ...others] = routers;
+    if (!router || others.length > 0) return undefined;
+
+    const { field, framework, typeName } = router;
+    if (framework.rootTypes.has(typeName)) return [{ entered, found: { text: "", framework } }];
+    const object = this.#index.findFieldObject(struct.structId, field.name);
+    const outcomes = object === undefined
+      ? []
+      : this.#tracer.readField(valueId, object, entered, (embedded, creator) => this.#readRouter(embedded, creator, hops));
+    if (outcomes.length > 0) return outcomes;
+    return [{ entered, found: { text: "", framework, unresolvedPrefix: `{${struct.name}.${field.name}}` } }];
   }
 
-  #readRouter(valueId: GoValueId, entered: EnteringCalls, hops: number): readonly Outcome<GoRouterPrefix>[] {
-    const unresolved = this.#describeRouter(valueId);
-    if (hops > MAX_VALUE_HOPS || unresolved.unresolvedPrefix === undefined) return [{ entered, found: unresolved }];
-
-    const value = this.#project.flow.values[valueId];
-    if (value?.kind === "call") return this.#readRouterCall(value.callIndex, 0, entered, hops) ?? [{ entered, found: unresolved }];
-    if (value?.kind === "parameter") {
-      if (!unresolved.framework) return [{ entered, found: unresolved }];
-      const outcomes = [
-        ...this.#readCallbackRouter(value, entered, hops),
-        ...this.#readArguments(value, entered, (argument, caller) => this.#readRouter(argument, caller, hops + 1)),
-      ];
-      return outcomes.length > 0 ? outcomes : [{ entered, found: unresolved }];
-    }
-    if (value?.kind === "result" && this.#project.flow.values[value.operand]?.kind === "call") {
-      const operand = this.#project.flow.values[value.operand] as Extract<GoValue, { kind: "call" }>;
-      return this.#readRouterCall(operand.callIndex, value.index, entered, hops) ?? [{ entered, found: unresolved }];
-    }
-    const stored = this.#findStoredValue(valueId);
-    return stored === undefined ? [{ entered, found: unresolved }] : this.#readRouter(stored, entered, hops + 1);
+  #readParameter(parameter: GoParameterValue, entered: EnteringCalls, hops: number): RouterOutcomes {
+    const passed = this.#tracer.readArguments(parameter, entered, (argument, caller) => this.#readRouter(argument, caller, hops));
+    // Which caller it was only matters to the function's other parameters.
+    const isOnlyParameter = this.#index.countParameters(parameter.owner) === 1;
+    return [
+      ...this.#readCallbackRouter(parameter, entered, hops),
+      ...(isOnlyParameter ? passed.map((outcome) => ({ ...outcome, entered })) : passed),
+    ];
   }
 
-  #readRouterCall(
-    callIndex: number,
-    resultIndex: number,
-    entered: EnteringCalls,
-    hops: number,
-  ): readonly Outcome<GoRouterPrefix>[] | undefined {
-    const functionId = findFunctionId(this.#resolver.resolveCallee(callIndex));
-    if (functionId) return this.#readReturnedRouter(functionId, callIndex, resultIndex, entered, hops);
+  #readCall(callIndex: number, resultIndex: number, entered: EnteringCalls, hops: number): RouterOutcomes {
+    const declaration = findFunctionDeclaration(this.#resolver.resolveCallee(callIndex));
+    if (declaration) return this.#readReturnedRouter(declaration.id, callIndex, resultIndex, entered, hops);
 
     const constructed = this.#findConstructedFramework(callIndex);
     if (constructed) return this.#readConstructedRouter(callIndex, constructed, entered, hops);
+    return PREFIXING_METHODS.has(this.#project.calls[callIndex]?.methodName ?? "")
+      ? this.#readGroup(callIndex, entered, hops)
+      : [];
+  }
 
-    const methodName = this.#project.calls[callIndex]?.methodName ?? "";
-    const receiver = this.#findReceiver(callIndex);
-    if (receiver === undefined) return undefined;
-    if (PREFIXING_METHODS.has(methodName)) return this.#readGroup(callIndex, receiver, entered, hops);
-    return CHAINING_METHODS.has(methodName) ? this.#readRouter(receiver, entered, hops + 1) : undefined;
+  #skipChaining(router: GoValueId): GoValueId {
+    let current = router;
+    for (let value = this.#tracer.findValue(current); value?.kind === "call"; value = this.#tracer.findValue(current)) {
+      const isChaining = CHAINING_METHODS.has(this.#project.calls[value.callIndex]?.methodName ?? "");
+      const receiver = this.#tracer.findReceiver(value.callIndex);
+      const isDeclared = findFunctionDeclaration(this.#resolver.resolveCallee(value.callIndex)) !== undefined;
+      if (!isChaining || receiver === undefined || isDeclared) return current;
+      current = receiver;
+    }
+    return current;
   }
 
   // `Group` without a path, or with a function first, keeps the prefix.
-  #readGroup(
-    callIndex: number,
-    receiver: GoValueId,
-    entered: EnteringCalls,
-    hops: number,
-  ): readonly Outcome<GoRouterPrefix>[] {
-    const parents = this.#readRouter(receiver, entered, hops + 1);
-    const path = this.#project.flow.calls[callIndex]?.arguments[0];
-    if (path === undefined || this.#isFunction(path)) return parents;
-    return parents.flatMap((parent) => this.#appendPath(parent, path, hops));
+  #readGroup(callIndex: number, entered: EnteringCalls, hops: number): RouterOutcomes {
+    const receiver = this.#tracer.findReceiver(callIndex);
+    if (receiver === undefined) return [];
+    const parents = this.#readRouter(receiver, entered, hops);
+    const path = this.#tracer.findArgument(callIndex, 0);
+    if (path !== undefined && !this.#isFunction(path)) return parents.flatMap((parent) => this.#appendPath(parent, path, hops));
+    return parents.map((parent) => ({ ...parent, found: { ...parent.found, instance: undefined } }));
   }
 
-  #appendPath(parent: Outcome<GoRouterPrefix>, path: GoValueId, hops: number): readonly Outcome<GoRouterPrefix>[] {
+  #appendPath(parent: Outcome<GoRouterPrefix>, path: GoValueId, hops: number): RouterOutcomes {
     const { framework } = parent.found;
-    return this.#readText(path, parent.entered, hops + 1).map(({ entered, found }) => ({
+    return this.#paths.read(path, parent.entered, hops).map(({ entered, found }) => ({
       entered,
-      found: { ...combinePaths(parent.found, found, framework?.joinPath ?? concatenate), framework },
+      found: { ...combinePaths(parent.found, found, framework?.joinPath ?? concatenate), framework, instance: undefined },
     }));
   }
 
@@ -202,182 +232,90 @@ export class GoRouterTracer {
     resultIndex: number,
     entered: EnteringCalls,
     hops: number,
-  ): readonly Outcome<GoRouterPrefix>[] | undefined {
-    const returned = this.#findReturnedValue(functionId, resultIndex);
-    if (returned === undefined) return undefined;
+  ): RouterOutcomes {
+    const returned = this.#index.findReturnedValue(functionId, resultIndex);
+    if (returned === undefined) return [];
     const inside = new Map(entered).set(functionId, callIndex);
-    return this.#readRouter(returned, inside, hops + 1)
-      .map((outcome) => ({ ...outcome, entered: restoreEntry(outcome.entered, functionId, entered.get(functionId)) }));
+    return this.#readRouter(returned, inside, hops)
+      .map((outcome) => ({ ...outcome, entered: restoreEntries(outcome.entered, inside, entered) }));
   }
 
   // A router that is never mounted serves from the root.
   #readConstructedRouter(
-    callIndex: number,
+    constructorCall: number,
     framework: GoRouterFramework,
     entered: EnteringCalls,
     hops: number,
-  ): readonly Outcome<GoRouterPrefix>[] {
-    const mounts = this.#mountsByConstructor.get(callIndex) ?? [];
-    if (mounts.length === 0) return [{ entered, found: { text: "", framework } }];
-    return this.#followOnce(callIndex, () => mounts.flatMap((mountCall) => {
-      const parent = this.#findReceiver(mountCall) ?? UNKNOWN_VALUE;
-      const path = this.#project.flow.calls[mountCall]?.arguments[0] ?? UNKNOWN_VALUE;
-      return this.#readRouter(parent, new Map(), hops + 1)
-        .flatMap((outcome) => this.#appendPath(outcome, path, hops))
-        .map(({ found }) => ({ entered, found }));
-    }));
+  ): RouterOutcomes {
+    const allMounts = this.#mounts.get(constructorCall) ?? [];
+    const mounts = allMounts.filter(({ instance }) => isSameEntry(instance.entered, entered));
+    if (mounts.length === 0) return [{ entered, found: { text: "", framework, instance: { constructorCall, entered } } }];
+
+    const mounted = this.#tracer.budget.followOnce(`${constructorCall} ${describeEntries(entered)}`, () =>
+      mounts.flatMap((mount) => this.#readMount(mount, entered, hops)));
+    const unmounted = this.#listUnmountedEntries(constructorCall, mounts, entered)
+      .map((unmountedEntry) => ({ entered: unmountedEntry, found: { text: "", framework } }));
+    return [...mounted, ...unmounted];
   }
 
-  #followOnce<T>(key: string | number, read: () => readonly T[]): readonly T[] {
-    if (this.#followed.has(key)) return [];
-    this.#followed.add(key);
-    try {
-      return read();
-    } finally {
-      this.#followed.delete(key);
-    }
+  #readMount(mount: Mount, entered: EnteringCalls, hops: number): RouterOutcomes {
+    const parent = this.#tracer.findReceiver(mount.callIndex) ?? UNKNOWN_VALUE;
+    const path = this.#tracer.findArgument(mount.callIndex, 0) ?? UNKNOWN_VALUE;
+    const instanceEntry = new Map([...mount.instance.entered, ...entered]);
+    return this.#readRouter(parent, mount.entered, hops)
+      .flatMap((outcome) => this.#appendPath(outcome, path, hops))
+      .map(({ found }) => ({ entered: instanceEntry, found }));
+  }
+
+  // Inside `func newRouter()`, the router stands for the one of each call, and some of those may not be mounted.
+  #listUnmountedEntries(constructorCall: number, mounts: readonly Mount[], entered: EnteringCalls): readonly EnteringCalls[] {
+    const functionId = this.#project.calls[constructorCall]?.ownerId ?? "";
+    const mountedCalls = new Set(mounts.map(({ instance }) => instance.entered.get(functionId)));
+    if (entered.has(functionId) || mountedCalls.has(undefined)) return [];
+    return this.#index.listCallers(functionId)
+      .filter((callIndex) => !mountedCalls.has(callIndex))
+      .map((callIndex) => new Map(entered).set(functionId, callIndex));
   }
 
   // `router.Route("/users", func(r chi.Router) { … })` hands the group to its callback.
-  #readCallbackRouter(parameter: ParameterValue, entered: EnteringCalls, hops: number): readonly Outcome<GoRouterPrefix>[] {
+  #readCallbackRouter(parameter: GoParameterValue, entered: EnteringCalls, hops: number): RouterOutcomes {
     if (entered.has(parameter.owner)) return [];
-    return this.#listUses(this.#usesByFunction.get(parameter.owner) ?? [], parameter.owner).flatMap(({ callIndex }) => {
-      const receiver = this.#findReceiver(callIndex);
-      const isGroup = PREFIXING_METHODS.has(this.#project.calls[callIndex]?.methodName ?? "");
-      return isGroup && receiver !== undefined ? this.#readGroup(callIndex, receiver, entered, hops) : [];
-    });
-  }
-
-  /** Reads the argument each caller passes for a parameter, keeping one caller for all parameters of a function. */
-  #readArguments<T>(
-    parameter: ParameterValue,
-    entered: EnteringCalls,
-    read: (argument: GoValueId, entered: EnteringCalls) => readonly Outcome<T>[],
-  ): readonly Outcome<T>[] {
-    const enteringCall = entered.get(parameter.owner);
-    const callIndexes = enteringCall === undefined
-      ? this.#listUses((this.#callsByFunction.get(parameter.owner) ?? []).map((callIndex) => ({ callIndex })), parameter.owner)
-        .map(({ callIndex }) => callIndex)
-      : [enteringCall];
-    const readCallers = () => callIndexes.flatMap((callIndex) => {
-      const argument = this.#project.flow.calls[callIndex]?.arguments[parameter.index] ?? UNKNOWN_VALUE;
-      return read(argument, restoreEntry(entered, parameter.owner, undefined))
-        .map((outcome) => ({ ...outcome, entered: restoreEntry(outcome.entered, parameter.owner, callIndex) }));
-    });
-    return enteringCall === undefined
-      ? this.#followOnce(`${parameter.owner}:${parameter.index}`, readCallers)
-      : readCallers();
-  }
-
-  // Tests mount production routes under prefixes of their own.
-  #listUses<T extends { readonly callIndex: number }>(uses: readonly T[], owner: string): readonly T[] {
-    const isInTest = (callIndex: number) => isTestFile(this.#project.calls[callIndex]?.file ?? "");
-    const isTestOwner = owner.includes("_test.go:");
-    return isTestOwner ? uses : uses.filter(({ callIndex }) => !isInTest(callIndex));
-  }
-
-  #readText(valueId: GoValueId, entered: EnteringCalls, hops: number): readonly Outcome<GoPathText>[] {
-    const unresolved = [{ entered, found: { text: "", unresolvedPrefix: `{${this.#describe(valueId, 0)}}` } }];
-    const value = this.#project.flow.values[valueId];
-    if (hops > MAX_VALUE_HOPS || !value) return unresolved;
-    if (value.kind === "text") return [{ entered, found: { text: value.text } }];
-    if (value.kind === "concatenation") {
-      return this.#readText(value.left, entered, hops + 1).flatMap((left) =>
-        this.#readText(value.right, left.entered, hops + 1).map((right) => ({
-          entered: right.entered,
-          found: combinePaths(left.found, right.found, concatenate),
-        })));
-    }
-    if (value.kind === "parameter") {
-      const outcomes = this.#readArguments(value, entered, (argument, caller) => this.#readText(argument, caller, hops + 1));
-      return outcomes.length > 0 ? outcomes : unresolved;
-    }
-    const stored = this.#findStoredValue(valueId);
-    return stored === undefined ? unresolved : this.#readText(stored, entered, hops + 1);
-  }
-
-  /** The one value a variable, constant or field ever gets; undefined when it gets several or none. */
-  #findStoredValue(valueId: GoValueId): GoValueId | undefined {
-    const value = this.#project.flow.values[valueId];
-    if (value?.kind === "variable") return findOnly(value.assigned);
-    if (value?.kind !== "name" && value?.kind !== "selection") return undefined;
-    const entity = this.#resolver.resolve(valueId);
-    if (entity.kind === "packageValue") return findOnly(this.#packageValues.get(`${entity.package.id}\0${entity.name}`) ?? []);
-    if (entity.kind !== "field" || !entity.structId) return undefined;
-    return findOnly(this.#fieldValues.get(`${entity.structId}\0${entity.name}`) ?? []);
-  }
-
-  #findReturnedValue(functionId: string, resultIndex: number): GoValueId | undefined {
-    const returned = (this.#returnedValues.get(functionId) ?? []).map((values) => values[resultIndex] ?? UNKNOWN_VALUE);
-    return findOnly([...new Set(returned)].filter((value) => value !== NIL_VALUE));
+    return this.#index.listUsesAsArgument(parameter.owner).flatMap(({ callIndex }) =>
+      PREFIXING_METHODS.has(this.#project.calls[callIndex]?.methodName ?? "") ? this.#readGroup(callIndex, entered, hops) : []);
   }
 
   #findConstructedFramework(callIndex: number): GoRouterFramework | undefined {
-    const receiver = this.#findReceiver(callIndex);
+    const receiver = this.#tracer.findReceiver(callIndex);
     const entity = receiver === undefined ? undefined : this.#resolver.resolve(receiver);
     const isExternal = entity?.kind === "package" && entity.target.kind === "external";
     return isExternal ? findRouterFramework(entity.target.path) : undefined;
-  }
-
-  #findReceiver(callIndex: number): GoValueId | undefined {
-    const callee = this.#project.flow.values[this.#project.flow.calls[callIndex]?.callee ?? UNKNOWN_VALUE];
-    return callee?.kind === "selection" ? callee.operand : undefined;
   }
 
   #isFunction(valueId: GoValueId): boolean {
     return this.#resolver.typeOf(this.#resolver.resolve(valueId)).kind === "function";
   }
 
-  #describeRouter(valueId: GoValueId): GoRouterPrefix {
-    const type = this.#resolver.typeOf(this.#resolver.resolve(valueId));
-    const framework = type.kind === "external" ? findRouterFramework(type.path) : undefined;
-    const isRoot = type.kind === "external" && (framework?.rootTypes.has(type.name) ?? false);
-    return { text: "", framework, unresolvedPrefix: isRoot ? undefined : `{${this.#describe(valueId, 0)}}` };
-  }
-
-  #describe(valueId: GoValueId, hops: number): string {
-    const value = this.#project.flow.values[valueId];
-    if (hops > MAX_VALUE_HOPS || !value) return "…";
-    switch (value.kind) {
-      case "name":
-      case "variable":
-      case "parameter":
-        return value.name;
-      case "selection":
-        return `${this.#describe(value.operand, hops + 1)}.${value.name}`;
-      case "call":
-        return `${this.#project.calls[value.callIndex]?.calleeName ?? "…"}()`;
-      case "result":
-      case "element":
-        return this.#describe(value.operand, hops + 1);
-      default:
-        return "…";
-    }
+  #nameUnresolved(valueId: GoValueId, entered: EnteringCalls): RouterOutcomes {
+    const framework = findFrameworkOfType(this.#resolver.typeOf(this.#resolver.resolve(valueId)));
+    return [{ entered, found: { ...this.#tracer.nameUnresolved(valueId), framework } }];
   }
 }
 
-export function findFunctionId(entity: GoEntity): string | undefined {
-  return entity.kind === "function" || entity.kind === "method" ? entity.declaration.id : undefined;
+function findFrameworkOfType(type: GoType): GoRouterFramework | undefined {
+  const framework = type.kind === "external" ? findRouterFramework(type.path) : undefined;
+  return type.kind === "external" && framework?.routerTypes.has(type.name) ? framework : undefined;
+}
+
+function canHoldRouter(type: GoType): boolean {
+  const isHandler = type.kind === "external" && type.path === "net/http" && type.name === "Handler";
+  return isHandler || findFrameworkOfType(type) !== undefined;
+}
+
+/** Whether two ways of entering functions can be one: each function they share was entered by the same call. */
+function isSameEntry(left: EnteringCalls, right: EnteringCalls): boolean {
+  return [...left].every(([functionId, callIndex]) => (right.get(functionId) ?? callIndex) === callIndex);
 }
 
 function concatenate(left: string, right: string): string {
   return `${left}${right}`;
-}
-
-function findOnly<T>(candidates: readonly T[]): T | undefined {
-  return candidates.length === 1 ? candidates[0] : undefined;
-}
-
-function restoreEntry(entered: EnteringCalls, functionId: string, callIndex: number | undefined): EnteringCalls {
-  if (entered.get(functionId) === callIndex) return entered;
-  const restored = new Map(entered);
-  if (callIndex === undefined) restored.delete(functionId);
-  else restored.set(functionId, callIndex);
-  return restored;
-}
-
-function append<K, V>(lists: Map<K, V[]>, key: K, entry: V): void {
-  const list = lists.get(key);
-  if (list) list.push(entry);
-  else lists.set(key, [entry]);
 }

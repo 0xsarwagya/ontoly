@@ -19,14 +19,15 @@ export type GoTypeDeclaration =
 
 export type GoDeclaration =
   | { readonly kind: "function"; readonly file: string; readonly declaration: GoFunction }
-  | { readonly kind: "type"; readonly file: string; readonly declaration: GoTypeDeclaration }
+  /** Several when each build tag has its own declaration of the type. */
+  | { readonly kind: "type"; readonly file: string; readonly variants: readonly GoTypeDeclaration[] }
   | {
     readonly kind: "value";
     readonly file: string;
     readonly type?: GoTypeReference | undefined;
     readonly initial?: GoPackageValue | undefined;
   }
-  /** Declared more than once, for example under different build tags. */
+  /** A function or value declared more than once, for example under different build tags. */
   | { readonly kind: "ambiguous"; readonly file: string };
 
 /** One Go package: the files of a directory that share a package name. */
@@ -121,13 +122,22 @@ export class GoPackageIndex {
 
   #declareType(declaration: GoTypeDeclaration): void {
     const { name, file } = declaration.declaration;
-    this.#declare(name, { kind: "type", file, declaration });
+    const declared = this.#findDeclarations(file)?.get(name);
+    if (declared?.kind === "type") {
+      this.#findDeclarations(file)?.set(name, { ...declared, variants: [...declared.variants, declaration] });
+    } else {
+      this.#declare(name, { kind: "type", file, variants: [declaration] });
+    }
   }
 
   #declare(name: string, declaration: GoDeclaration): void {
-    const declarations = this.#packages.get(this.#packageIdByFile.get(declaration.file) ?? "")?.declarations;
+    const declarations = this.#findDeclarations(declaration.file);
     const isRepeated = declarations?.has(name) ?? false;
     declarations?.set(name, isRepeated ? { kind: "ambiguous", file: declaration.file } : declaration);
+  }
+
+  #findDeclarations(file: string): Map<string, GoDeclaration> | undefined {
+    return this.#packages.get(this.#packageIdByFile.get(file) ?? "")?.declarations;
   }
 
   #addMethod(method: GoMethod): void {

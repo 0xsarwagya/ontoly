@@ -1,6 +1,6 @@
-import type Parser from "tree-sitter";
-import { createNodeId, type SourceSpan } from "@0xsarwagya/ontoly-core";
+import { createNodeId } from "@0xsarwagya/ontoly-core";
 import type { GoCall } from "./index";
+import { CHAIN_NODES, createSpan, describeCall, findChainOperand, listFields, listNamed, type SyntaxNode } from "./syntax";
 import {
   addValue,
   GoScope,
@@ -11,10 +11,12 @@ import {
   type MutableGoValueFlow,
 } from "./values";
 
-type SyntaxNode = Parser.SyntaxNode;
 type NodeVisitor = (node: SyntaxNode, scope: GoScope) => GoValueId;
 
 const MAX_EXPRESSION_LENGTH = 200;
+/** Deeper code, which only a generator writes, is read once the code around it is done. */
+const MAX_NESTING = 500;
+const LIST_TYPE_NODES = new Set(["slice_type", "array_type", "implicit_length_array_type", "map_type"]);
 const TYPE_NODES = [
   "type_identifier",
   "qualified_type",
@@ -44,12 +46,25 @@ export interface GoBodyContext {
   readonly flow: MutableGoValueFlow;
 }
 
+interface ChainLink {
+  readonly node: SyntaxNode;
+  readonly callIndex?: number | undefined;
+}
+
+interface DeferredNode {
+  readonly node: SyntaxNode;
+  readonly scope: GoScope;
+  readonly returnOwner: string;
+}
+
 /** Records the calls of one function, or of one package-level initializer, and what their operands refer to. */
 export class GoBodyAnalyzer {
   readonly #context: GoBodyContext;
   readonly #callOwnerId: string;
   /** The function whose `return` statements are being read: the declaration, or the innermost literal. */
   #returnOwner: string;
+  #nesting = 0;
+  readonly #deferred: DeferredNode[] = [];
   readonly #visitors: ReadonlyMap<string, NodeVisitor>;
 
   constructor(context: GoBodyContext, callOwnerId: string) {
@@ -90,9 +105,17 @@ export class GoBodyAnalyzer {
   // Parameters share the scope of the body block, so `x, err := f()` assigns to a parameter `x`.
   visitBody(body: SyntaxNode, scope: GoScope): void {
     this.#visitChildren(body, scope);
+    this.#visitDeferred();
   }
 
-  visitValues(node: SyntaxNode | null, count: number, scope: GoScope): readonly GoValueId[] {
+  /** Reads the initial values of package-level variables. */
+  visitInitializer(node: SyntaxNode | null, count: number, scope: GoScope): readonly GoValueId[] {
+    const values = this.#visitValues(node, count, scope);
+    this.#visitDeferred();
+    return values;
+  }
+
+  #visitValues(node: SyntaxNode | null, count: number, scope: GoScope): readonly GoValueId[] {
     const values = listNamed(node).map((child) => this.#visit(child, scope));
     if (values.length === count) return values;
     const operand = values.length === 1 ? values[0] : undefined;
@@ -101,7 +124,6 @@ export class GoBodyAnalyzer {
   }
 
   #createVisitors(): ReadonlyMap<string, NodeVisitor> {
-    const visitOperand: NodeVisitor = (node, scope) => this.#visitOperand(node, scope);
     return new Map<string, NodeVisitor>([
       ...TYPE_NODES.map((type): [string, NodeVisitor] => [type, (node, scope) => this.#visitType(node, scope)]),
       ...BLOCK_NODES.map((type): [string, NodeVisitor] => [type, (node, scope) =>
@@ -110,17 +132,10 @@ export class GoBodyAnalyzer {
       ["nil", () => NIL_VALUE],
       ["interpreted_string_literal", (node) => this.#visitText(node)],
       ["raw_string_literal", (node) => this.#visitText(node)],
-      ["parenthesized_expression", (node, scope) => this.#visit(listNamed(node)[0], scope)],
       ["unary_expression", (node, scope) => this.#visitUnary(node, scope)],
-      ["binary_expression", (node, scope) => this.#visitBinary(node, scope)],
-      ["selector_expression", (node, scope) => this.#visitSelector(node, scope)],
-      ["index_expression", (node, scope) => this.#visitIndex(node, scope)],
-      ["slice_expression", visitOperand],
-      ["type_assertion_expression", (node, scope) => this.#visitTypeAssertion(node, scope)],
+      ...[...CHAIN_NODES].map((type): [string, NodeVisitor] => [type, (node, scope) => this.#visitChain(node, scope)]),
       ["type_conversion_expression", (node, scope) => this.#visitConversion(node, scope)],
-      ["call_expression", (node, scope) => this.#visitCall(node, scope)],
       ["composite_literal", (node, scope) => this.#visitComposite(node, scope)],
-      ["keyed_element", (node, scope) => this.#visitKeyedElement(node, scope)],
       ["func_literal", (node, scope) => this.#visitFunctionLiteral(node, scope)],
       ["short_var_declaration", (node, scope) => this.#visitShortDeclaration(node, scope)],
       ["var_spec", (node, scope) => this.#visitVariableSpec(node, scope)],
@@ -137,20 +152,72 @@ export class GoBodyAnalyzer {
 
   #visit(node: SyntaxNode | null | undefined, scope: GoScope): GoValueId {
     if (!node) return UNKNOWN_VALUE;
+    if (this.#nesting >= MAX_NESTING) {
+      this.#deferred.push({ node, scope, returnOwner: this.#returnOwner });
+      return UNKNOWN_VALUE;
+    }
     const visitor = this.#visitors.get(node.type);
-    return visitor ? visitor(node, scope) : this.#visitChildren(node, scope);
+    this.#nesting += 1;
+    const valueId = visitor ? visitor(node, scope) : this.#visitChildren(node, scope);
+    this.#nesting -= 1;
+    return valueId;
+  }
+
+  #visitDeferred(): void {
+    const enclosingOwner = this.#returnOwner;
+    for (let next = this.#deferred.shift(); next; next = this.#deferred.shift()) {
+      this.#returnOwner = next.returnOwner;
+      this.#visit(next.node, next.scope);
+    }
+    this.#returnOwner = enclosingOwner;
+  }
+
+  // Outer calls are recorded on the way in, so calls stay in source order.
+  #visitChain(chain: SyntaxNode, scope: GoScope): GoValueId {
+    const links: ChainLink[] = [];
+    let node: SyntaxNode | null | undefined = chain;
+    while (node && CHAIN_NODES.has(node.type)) {
+      const callIndex: number | undefined = node.type === "call_expression"
+        ? this.#recordCall(node, describeCall(node))
+        : undefined;
+      links.push({ node, callIndex });
+      node = findChainOperand(node);
+    }
+    return links.reduceRight((operand, link) => this.#completeLink(link, operand, scope), this.#visit(node, scope));
+  }
+
+  #completeLink({ node, callIndex }: ChainLink, operand: GoValueId, scope: GoScope): GoValueId {
+    switch (node.type) {
+      case "call_expression": {
+        const callArguments = listNamed(node.childForFieldName("arguments")).map((argument) => this.#visit(argument, scope));
+        return callIndex === undefined ? UNKNOWN_VALUE : this.#completeCall(callIndex, operand, callArguments);
+      }
+      case "selector_expression":
+        return addValue(this.#context.flow, { kind: "selection", operand, name: node.childForFieldName("field")?.text ?? "" });
+      case "index_expression":
+        for (const index of listNamed(node).slice(1)) this.#visit(index, scope);
+        return addValue(this.#context.flow, { kind: "element", operand });
+      case "slice_expression":
+        for (const bound of listNamed(node).slice(1)) this.#visit(bound, scope);
+        return operand;
+      case "type_assertion_expression":
+        return this.#typedValue(node.childForFieldName("type"), scope);
+      case "binary_expression":
+        return this.#completeBinary(node, operand, scope);
+      default:
+        return operand;
+    }
+  }
+
+  #completeBinary(node: SyntaxNode, left: GoValueId, scope: GoScope): GoValueId {
+    const right = this.#visit(node.childForFieldName("right"), scope);
+    const isConcatenation = node.childForFieldName("operator")?.text === "+";
+    return isConcatenation ? addValue(this.#context.flow, { kind: "concatenation", left, right }) : UNKNOWN_VALUE;
   }
 
   #visitChildren(node: SyntaxNode, scope: GoScope): GoValueId {
     for (const child of listNamed(node)) this.#visit(child, scope);
     return UNKNOWN_VALUE;
-  }
-
-  #visitOperand(node: SyntaxNode, scope: GoScope): GoValueId {
-    const [operand, ...others] = listNamed(node);
-    const operandId = this.#visit(operand, scope);
-    for (const other of others) this.#visit(other, scope);
-    return operandId;
   }
 
   #visitType(node: SyntaxNode, scope: GoScope): GoValueId {
@@ -176,31 +243,17 @@ export class GoBodyAnalyzer {
   #visitUnary(node: SyntaxNode, scope: GoScope): GoValueId {
     const operand = this.#visit(node.childForFieldName("operand"), scope);
     const operator = node.childForFieldName("operator")?.text;
+    if (operator === "&") this.#markAddressTaken(operand);
     if (operator === "&" || operator === "*") return operand;
     return operator === "<-" ? addValue(this.#context.flow, { kind: "element", operand }) : UNKNOWN_VALUE;
   }
 
-  #visitBinary(node: SyntaxNode, scope: GoScope): GoValueId {
-    const left = this.#visit(node.childForFieldName("left"), scope);
-    const right = this.#visit(node.childForFieldName("right"), scope);
-    const isConcatenation = node.childForFieldName("operator")?.text === "+";
-    return isConcatenation ? addValue(this.#context.flow, { kind: "concatenation", left, right }) : UNKNOWN_VALUE;
-  }
-
-  #visitSelector(node: SyntaxNode, scope: GoScope): GoValueId {
-    const operand = this.#visit(node.childForFieldName("operand"), scope);
-    const name = node.childForFieldName("field")?.text ?? "";
-    return addValue(this.#context.flow, { kind: "selection", operand, name });
-  }
-
-  #visitIndex(node: SyntaxNode, scope: GoScope): GoValueId {
-    const operand = this.#visitOperand(node, scope);
-    return addValue(this.#context.flow, { kind: "element", operand });
-  }
-
-  #visitTypeAssertion(node: SyntaxNode, scope: GoScope): GoValueId {
-    this.#visit(node.childForFieldName("operand"), scope);
-    return this.#typedValue(node.childForFieldName("type"), scope);
+  // Whoever holds the address can set the value, as `flag.StringVar(&prefix, …)` does.
+  #markAddressTaken(target: GoValueId): void {
+    const { flow, file } = this.#context;
+    const value = flow.values[target];
+    if (value?.kind === "variable") value.assigned.push(UNKNOWN_VALUE);
+    if (value?.kind === "name" || value?.kind === "selection") flow.assignments.push({ file, target, value: UNKNOWN_VALUE });
   }
 
   // tree-sitter reads `Func[T](x)` as a conversion, so a generic one is recorded as a call.
@@ -224,14 +277,6 @@ export class GoBodyAnalyzer {
       : packageOrFunction;
     const argument = this.#visit(node.childForFieldName("operand"), scope);
     return this.#completeCall(callIndex, callee, [argument]);
-  }
-
-  #visitCall(node: SyntaxNode, scope: GoScope): GoValueId {
-    const functionNode = node.childForFieldName("function");
-    const argumentNodes = listNamed(node.childForFieldName("arguments"));
-    const callIndex = this.#recordCall(node, { ...describeCallee(functionNode), argumentCount: argumentNodes.length });
-    const callee = this.#visit(functionNode, scope);
-    return this.#completeCall(callIndex, callee, argumentNodes.map((argument) => this.#visit(argument, scope)));
   }
 
   // Reserves the call's place before its operands are read, so calls stay in source order.
@@ -264,24 +309,29 @@ export class GoBodyAnalyzer {
 
   #visitComposite(node: SyntaxNode, scope: GoScope): GoValueId {
     const typeNode = node.childForFieldName("type");
-    const structType = this.#typeReference(typeNode?.text ?? "", scope);
-    const hasFields = typeNode?.type !== "map_type" && typeNode?.type !== "slice_type" && typeNode?.type !== "array_type";
-    for (const element of listNamed(node.childForFieldName("body"))) {
-      const value = this.#visit(element, scope);
-      const field = element.type === "keyed_element" ? element.childForFieldName("key")?.text : undefined;
-      if (hasFields && field && value !== UNKNOWN_VALUE) {
-        this.#context.flow.fieldValues.push({ structType, field, value });
-      }
-    }
-    return addValue(this.#context.flow, { kind: "typed", type: structType });
+    this.#visitLiteralBody(node.childForFieldName("body"), typeNode, scope);
+    return addValue(this.#context.flow, { kind: "typed", type: this.#typeReference(typeNode?.text ?? "", scope) });
   }
 
-  #visitKeyedElement(node: SyntaxNode, scope: GoScope): GoValueId {
-    const key = node.childForFieldName("key");
-    // A bare identifier key is a field name far more often than a variable; neither holds a call.
-    if (listNamed(key)[0]?.type !== "identifier") this.#visit(key, scope);
-    const element = node.childForFieldName("value");
-    return element?.type === "literal_element" ? this.#visitOperand(element, scope) : this.#visit(element, scope);
+  #visitLiteralBody(body: SyntaxNode | null, typeNode: SyntaxNode | null, scope: GoScope): void {
+    const isList = typeNode !== null && LIST_TYPE_NODES.has(typeNode.type);
+    const elementType = isList ? typeNode.childForFieldName("element") ?? typeNode.childForFieldName("value") : null;
+    const fields = listNamed(body).map((element) => {
+      const key = element.type === "keyed_element" ? element.childForFieldName("key") : null;
+      // A bare identifier key is a field name far more often than a variable; neither holds a call.
+      if (listNamed(key)[0]?.type !== "identifier") this.#visit(key, scope);
+      const value = this.#visitElement(key ? element.childForFieldName("value") : element, elementType, scope);
+      return { name: key?.text, value };
+    });
+    if (!isList) this.#context.flow.structLiterals.push({ structType: this.#typeReference(typeNode?.text ?? "", scope), fields });
+  }
+
+  // The elements of a list or map literal may leave out their type: `[]Point{{1, 2}}`.
+  #visitElement(element: SyntaxNode | null, elementType: SyntaxNode | null, scope: GoScope): GoValueId {
+    const value = element?.type === "literal_element" ? listNamed(element)[0] : element;
+    if (value?.type !== "literal_value") return this.#visit(value, scope);
+    this.#visitLiteralBody(value, elementType, scope);
+    return UNKNOWN_VALUE;
   }
 
   #visitFunctionLiteral(node: SyntaxNode, scope: GoScope): GoValueId {
@@ -296,14 +346,14 @@ export class GoBodyAnalyzer {
     const enclosingOwner = this.#returnOwner;
     this.#returnOwner = owner;
     const body = node.childForFieldName("body");
-    if (body) this.visitBody(body, functionScope);
+    if (body) this.#visitChildren(body, functionScope);
     this.#returnOwner = enclosingOwner;
     return addValue(this.#context.flow, { kind: "function", owner, type });
   }
 
   #visitShortDeclaration(node: SyntaxNode, scope: GoScope): GoValueId {
     const names = listNamed(node.childForFieldName("left"));
-    const values = this.visitValues(node.childForFieldName("right"), names.length, scope);
+    const values = this.#visitValues(node.childForFieldName("right"), names.length, scope);
     names.forEach((name, index) => this.#declareOrAssign(name.text, values[index] ?? UNKNOWN_VALUE, scope));
     return UNKNOWN_VALUE;
   }
@@ -313,7 +363,7 @@ export class GoBodyAnalyzer {
     const typeNode = node.childForFieldName("type");
     const type = typeNode ? this.#typeReference(typeNode.text, scope) : undefined;
     const valueNode = node.childForFieldName("value");
-    const values = valueNode ? this.visitValues(valueNode, names.length, scope) : [];
+    const values = valueNode ? this.#visitValues(valueNode, names.length, scope) : [];
     names.forEach((name, index) => {
       const value = values[index];
       this.#declareVariable(name.text, scope, { type, assigned: value === undefined ? [] : [value] });
@@ -332,21 +382,24 @@ export class GoBodyAnalyzer {
   #visitAssignment(node: SyntaxNode, scope: GoScope): GoValueId {
     const targets = listNamed(node.childForFieldName("left"));
     const targetIds = targets.map((target) => this.#visit(target, scope));
-    const values = this.visitValues(node.childForFieldName("right"), targets.length, scope);
+    const values = this.#visitValues(node.childForFieldName("right"), targets.length, scope);
     const isPlain = node.childForFieldName("operator")?.text === "=";
     targets.forEach((target, index) => {
       const value = isPlain ? values[index] ?? UNKNOWN_VALUE : UNKNOWN_VALUE;
-      this.#assign(target, targetIds[index] ?? UNKNOWN_VALUE, value);
+      this.#assign(target, targetIds[index] ?? UNKNOWN_VALUE, value, scope);
     });
     return UNKNOWN_VALUE;
   }
 
-  #assign(targetNode: SyntaxNode, target: GoValueId, value: GoValueId): void {
-    const assignedVariable = this.#context.flow.values[target];
-    if (assignedVariable?.kind === "variable" && targetNode.type === "identifier") {
-      assignedVariable.assigned.push(value);
-    } else if (assignedVariable?.kind === "name" || assignedVariable?.kind === "selection") {
-      this.#context.flow.assignments.push({ target, value });
+  #assign(targetNode: SyntaxNode, target: GoValueId, value: GoValueId, scope: GoScope): void {
+    const { flow, file } = this.#context;
+    const assigned = flow.values[target];
+    if (assigned?.kind === "variable" && targetNode.type === "identifier") {
+      const isConditional = scope.findOwnValue(targetNode.text) !== target;
+      if (isConditional && assigned.assigned.length === 0) assigned.assigned.push(NIL_VALUE);
+      assigned.assigned.push(value);
+    } else if (assigned?.kind === "name" || assigned?.kind === "selection") {
+      flow.assignments.push({ file, target, value });
     }
   }
 
@@ -374,7 +427,7 @@ export class GoBodyAnalyzer {
       if (isDeclaration) {
         this.#declareVariable(target.text, scope, { assigned: [value] });
       } else {
-        this.#assign(target, this.#visit(target, scope), value);
+        this.#assign(target, this.#visit(target, scope), value, scope);
       }
     });
   }
@@ -434,37 +487,4 @@ export class GoBodyAnalyzer {
   #typeReference(text: string, scope: GoScope): GoTypeReference {
     return { text, file: this.#context.file, localTypes: scope.localTypes };
   }
-}
-
-export function createSpan(file: string, node: SyntaxNode): SourceSpan {
-  return {
-    file,
-    startLine: node.startPosition.row + 1,
-    startColumn: node.startPosition.column,
-    endLine: node.endPosition.row + 1,
-    endColumn: node.endPosition.column,
-  };
-}
-
-function describeCallee(node: SyntaxNode | null): Pick<GoCall, "calleeName" | "receiverName" | "methodName"> {
-  if (node?.type === "selector_expression") {
-    return {
-      calleeName: node.text,
-      receiverName: node.childForFieldName("operand")?.text,
-      methodName: node.childForFieldName("field")?.text,
-    };
-  }
-  // An indexed callee is an instantiated generic function: `Func[T]()`.
-  if (node?.type === "index_expression") return describeCallee(node.childForFieldName("operand"));
-  const isNamed = node?.type === "identifier" || node?.type === "parenthesized_expression";
-  return isNamed ? { calleeName: node.text } : {};
-}
-
-function listNamed(node: SyntaxNode | null | undefined): readonly SyntaxNode[] {
-  return node?.namedChildren.filter((child) => child.type !== "comment") ?? [];
-}
-
-// tree-sitter counts the commas between repeated fields as part of the field.
-function listFields(node: SyntaxNode, field: string): readonly SyntaxNode[] {
-  return node.childrenForFieldName(field).filter((child) => child.isNamed);
 }

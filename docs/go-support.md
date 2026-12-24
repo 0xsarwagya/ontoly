@@ -64,7 +64,9 @@ These calls get no edge:
 - **Interface methods.** The implementation is not certain.
 - **Values of unknown type**, such as the result of a third-party function or a
   value whose type is a type parameter.
-- **Functions declared more than once** under different build tags.
+- **Functions declared more than once** under different build tags. A type
+  declared once per build tag keeps its methods and the fields its declarations
+  share.
 - **Functions held in a variable, parameter or field.**
 - **Third-party and standard library calls.**
 
@@ -100,13 +102,28 @@ analyzer emits.
 Route paths include the prefixes of their groups. Ontoly follows a router
 through nested groups, Chi `Route` and `Mount`, Fiber `Mount`, variables, struct
 fields, and functions that take or return one. A function called with two groups
-registers its routes under both.
+registers its routes under both, and the routers a function makes for its callers
+are told apart.
 
-When part of a prefix is only known at run time, such as
-`router.Group(config.RootPath)`, the route keeps the path after that part, and
-`metadata.unresolvedPrefix` names what is missing: `{config.RootPath}`. A group
-variable that is assigned twice, or a parameter without a caller in the
-repository, is treated the same way. Test files do not add prefixes to
+When part of a path is only known at run time, the route keeps the part that is
+known, and its metadata names the rest in braces:
+
+- `router.Group(config.RootPath).GET("/users", list)` is `GET:/users` with
+  `metadata.unresolvedPrefix` `{config.RootPath}`.
+- `router.GET("/files/"+name, show)` is `GET:/files/` with
+  `metadata.unresolvedSuffix` `{name}`.
+
+Constants, `path.Join` and `fmt.Sprintf` with known text are read. These are only
+known at run time:
+
+- a variable that is assigned twice, or only under a condition
+- a variable whose address is taken, such as a flag
+- a field that several objects set, that has a struct tag, or whose struct is
+  passed to code outside the repository, such as a decoder
+- a parameter without a caller in the repository
+
+If such a route would share its name with another route, its name contains the
+unknown part: `GET:{config.RootPath}/users`. Test files do not add prefixes to
 production routes.
 
 Each analyzer registers deterministic facts through

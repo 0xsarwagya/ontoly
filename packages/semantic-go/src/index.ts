@@ -30,8 +30,18 @@ import {
   type SemanticFact,
 } from "@0xsarwagya/ontoly-semantic";
 import { GoResolver, type GoEntity } from "./resolution";
-import { CHI_ROUTER, combinePaths, ECHO_ROUTER, FIBER_ROUTER, GIN_ROUTER, type GoRouterFramework } from "./router-paths";
-import { findFunctionId, GoRouterTracer, type GoRegisteredRoute } from "./routers";
+import { readUnresolvedParts, separateUncertainRoutes } from "./route-identity";
+import {
+  CHI_ROUTER,
+  combinePaths,
+  ECHO_ROUTER,
+  FIBER_ROUTER,
+  GIN_ROUTER,
+  isKnownPath,
+  type GoRouterFramework,
+} from "./router-paths";
+import { GoRouterTracer, type GoRegisteredRoute } from "./routers";
+import { findFunctionDeclaration } from "./value-index";
 
 export interface GoFrameworkAnalyzer {
   readonly id: string;
@@ -90,7 +100,7 @@ export function generateGoCompilerArtifacts(
 ): GenerateGoCompilerArtifactsResult {
   const registry = input.registry ?? createDefaultGoFrameworkRegistry();
   const detections = registry.detect(input.project);
-  const facts = registry.analyze(input.project);
+  const facts = separateUncertainRoutes(registry.analyze(input.project));
   const symbols = new Map<string, CompilerSymbol>();
   const relationships = new Map<string, CompilerRelationship>();
 
@@ -130,17 +140,17 @@ function addGoRoutes(
     const moduleId = fileIds.get(fact.file);
     if (moduleId) {
       addRouteFact(fact, { moduleId, language: "go", provenance: provenance() }, symbols, relationships);
-      markUnresolvedPrefix(fact, symbols);
+      markUnresolvedParts(fact, symbols);
     }
   }
 }
 
-// The route's path then starts after a part that is only known at run time.
-function markUnresolvedPrefix(fact: RouteDeclaredFact, symbols: Map<string, CompilerSymbol>): void {
-  const unresolvedPrefix = fact.metadata?.unresolvedPrefix;
+// Part of the route's path is then only known at run time.
+function markUnresolvedParts(fact: RouteDeclaredFact, symbols: Map<string, CompilerSymbol>): void {
+  const unresolvedParts = readUnresolvedParts(fact);
   const route = symbols.get(fact.routeId);
-  if (unresolvedPrefix !== undefined && route) {
-    symbols.set(route.id, { ...route, metadata: { ...route.metadata, unresolvedPrefix } });
+  if (route && Object.keys(unresolvedParts).length > 0) {
+    symbols.set(route.id, { ...route, metadata: { ...route.metadata, ...unresolvedParts } });
   }
 }
 
@@ -459,7 +469,7 @@ function addGoRelationships(
   for (const [index, call] of project.calls.entries()) {
     const callee = resolver.resolveCallee(index);
     // Interface methods have no body to point at, and which type implements them is not certain.
-    const targetId = findFunctionId(callee);
+    const targetId = findFunctionDeclaration(callee)?.id;
     if (isRepositoryCall(call, callee, methodKeys)) {
       callSites.push({
         file: call.file,
@@ -1193,8 +1203,8 @@ function listRouteFacts(project: GoProject, framework: GoRouterFramework, origin
 function isRouteOf({ prefix, path }: GoRegisteredRoute, framework: GoRouterFramework): boolean {
   if (prefix.framework && prefix.framework !== framework) return false;
   if (path.text.startsWith("/")) return true;
-  const isKnownPath = path.unresolvedPrefix === undefined && `${prefix.text}${path.text}` !== "";
-  return prefix.framework === framework && isKnownPath;
+  const isEmpty = isKnownPath(path) && isKnownPath(prefix) && `${prefix.text}${path.text}` === "";
+  return prefix.framework === framework && !isEmpty;
 }
 
 function goRouteFact(
@@ -1206,14 +1216,15 @@ function goRouteFact(
 ): RouteDeclaredFact {
   const fullPath = combinePaths(prefix, path, framework.joinPath);
   const httpMethod = call.methodName?.toUpperCase() ?? "";
-  const routeName = `${httpMethod}:${fullPath.text}`;
+  const routePath = fullPath.text || "/";
+  const routeName = `${httpMethod}:${routePath}`;
   return {
     ...origin,
     kind: "RouteDeclared",
     routeId: createNodeId({ type: "Route", name: routeName }),
     name: routeName,
     method: httpMethod,
-    path: fullPath.text,
+    path: routePath,
     ...(prefix.text ? { controllerPath: prefix.text, methodPath: path.text } : {}),
     file: call.file,
     handlerId,
@@ -1222,6 +1233,7 @@ function goRouteFact(
     metadata: {
       goFramework: framework.name,
       ...(fullPath.unresolvedPrefix === undefined ? {} : { unresolvedPrefix: fullPath.unresolvedPrefix }),
+      ...(fullPath.unresolvedSuffix === undefined ? {} : { unresolvedSuffix: fullPath.unresolvedSuffix }),
     },
   };
 }
@@ -1237,7 +1249,7 @@ function routeHandlerId(
   const handlerValue = project.flow.calls[callIndex]?.arguments.at(framework.handlerPosition);
   if (!call || handlerValue === undefined) return undefined;
   const handler = findResolver(project).resolve(handlerValue);
-  if (handler.kind !== "unknown") return findFunctionId(handler);
+  if (handler.kind !== "unknown") return findFunctionDeclaration(handler)?.id;
 
   const handlerName = call.expression.match(ROUTE_HANDLER_ARGUMENT)?.[1]?.split(".").pop() ?? "";
   const candidates = handlers.get(handlerName) ?? [];

@@ -6,6 +6,7 @@ import {
   type GoMethod,
   type GoParameter,
   type GoProject,
+  type GoTypeAlias,
   type GoTypeReference,
   type GoValue,
   type GoValueId,
@@ -24,11 +25,13 @@ const BUILTIN_FUNCTIONS = new Set([
   "print", "println", "real", "recover",
 ]);
 
+const EXPORTED_NAME = /^\p{Lu}/u;
+
 export type GoType =
-  | { readonly kind: "named"; readonly package: GoPackage; readonly type: GoTypeDeclaration }
+  | { readonly kind: "named"; readonly package: GoPackage; readonly name: string; readonly variants: readonly GoTypeDeclaration[] }
   /** Declared outside the repository, or built in. */
   | { readonly kind: "external"; readonly path: string; readonly name: string }
-  | { readonly kind: "list"; readonly element: GoTypeReference }
+  | { readonly kind: "list" | "channel"; readonly element: GoTypeReference }
   | { readonly kind: "map"; readonly key: GoTypeReference; readonly element: GoTypeReference }
   | { readonly kind: "function"; readonly results: readonly GoTypeReference[] }
   /** A struct type written in place. */
@@ -42,7 +45,14 @@ export type GoEntity =
   | { readonly kind: "function"; readonly declaration: GoFunction }
   | { readonly kind: "method"; readonly declaration: GoMethod }
   /** `structId` is absent for a struct type written in place. */
-  | { readonly kind: "field"; readonly structId?: string | undefined; readonly name: string; readonly type: GoType }
+  | {
+    readonly kind: "field";
+    readonly structId?: string | undefined;
+    readonly name: string;
+    readonly type: GoType;
+    /** A tag names the source a decoder fills the field from. */
+    readonly isTagged: boolean;
+  }
   | { readonly kind: "interfaceMethod"; readonly results: readonly GoTypeReference[] }
   | { readonly kind: "packageValue"; readonly package: GoPackage; readonly name: string; readonly type: GoType }
   | { readonly kind: "package"; readonly target: GoImportTarget }
@@ -72,9 +82,11 @@ export class GoResolver {
     return this.#packages.findPackage(file)?.id;
   }
 
-  findStructId(reference: GoTypeReference): string | undefined {
-    const shape = this.#findShape(this.resolveType(reference));
-    return shape.kind === "struct" ? shape.structId : undefined;
+  /** The struct a type is or is defined as; undefined for one written in place. */
+  findStruct(type: GoType): GoDeclaredStruct | undefined {
+    const shape = this.#findShape(type);
+    if (shape.kind !== "struct" || !shape.structId) return undefined;
+    return { ...shape, structId: shape.structId, name: type.kind === "named" ? type.name : "" };
   }
 
   /** What the call calls. */
@@ -83,19 +95,46 @@ export class GoResolver {
   }
 
   resolve(valueId: GoValueId): GoEntity {
-    const known = this.#entities.get(valueId);
-    if (known) return known;
-    this.#entities.set(valueId, UNKNOWN);
-    const entity = this.#resolveValue(this.#project.flow.values[valueId] ?? { kind: "unknown" });
-    this.#entities.set(valueId, entity);
-    return entity;
+    // Operands go first, so a chain of a thousand calls does not nest as deep.
+    const pending: GoValueId[] = [];
+    for (let next: GoValueId | undefined = valueId; next !== undefined && !this.#entities.has(next);) {
+      this.#entities.set(next, UNKNOWN);
+      pending.push(next);
+      next = this.#findOperand(next);
+    }
+    for (const next of pending.reverse()) {
+      this.#entities.set(next, this.#resolveValue(this.#project.flow.values[next] ?? { kind: "unknown" }));
+    }
+    return this.#entities.get(valueId) ?? UNKNOWN;
+  }
+
+  #findOperand(valueId: GoValueId): GoValueId | undefined {
+    const value = this.#project.flow.values[valueId];
+    switch (value?.kind) {
+      case "selection":
+      case "result":
+      case "element":
+      case "key":
+        return value.operand;
+      case "call":
+        return this.#project.flow.calls[value.callIndex]?.callee;
+      case "variable":
+        return value.type ? undefined : value.assigned[0];
+      case "name": {
+        const declared = this.#packages.findPackage(value.file)?.declarations.get(value.name);
+        return declared?.kind === "value" && !declared.type ? declared.initial?.value : undefined;
+      }
+      default:
+        return undefined;
+    }
   }
 
   resolveType(reference: GoTypeReference, hops = 0): GoType {
     const shape = parseGoType(reference.text);
     switch (shape.kind) {
       case "list":
-        return { kind: "list", element: { ...reference, text: shape.element } };
+      case "channel":
+        return { kind: shape.kind, element: { ...reference, text: shape.element } };
       case "map":
         return { kind: "map", key: { ...reference, text: shape.key }, element: { ...reference, text: shape.element } };
       case "function":
@@ -167,7 +206,9 @@ export class GoResolver {
         return this.#resolveElement(value.operand);
       case "key": {
         const type = this.#underlyingType(this.typeOf(this.resolve(value.operand)));
-        return type.kind === "map" ? { kind: "value", type: this.resolveType(type.key) } : UNKNOWN;
+        if (type.kind === "map") return { kind: "value", type: this.resolveType(type.key) };
+        // Ranging over a channel gives its elements first.
+        return type.kind === "channel" ? { kind: "value", type: this.resolveType(type.element) } : UNKNOWN;
       }
       default:
         return UNKNOWN;
@@ -188,14 +229,15 @@ export class GoResolver {
     const imported = this.#packages.findImport(file, name);
     if (imported) return { kind: "package", target: imported };
 
-    const dotImports = this.#packages.listDotImports(file);
-    const dotImported = dotImports
-      .map((target) => this.#selectExported(target, name, file, hops))
-      .find((entity) => entity.kind !== "external" && entity.kind !== "undecided");
-    if (dotImported) return dotImported;
-    if (dotImports.length > 0) return UNKNOWN;
+    if (EXPORTED_NAME.test(name)) return this.#resolveDotImported(file, name, hops);
     if (BUILTIN_TYPES.has(name)) return { kind: "type", type: { kind: "external", path: BUILTIN_PATH, name } };
     return BUILTIN_FUNCTIONS.has(name) ? { kind: "builtin", name } : UNKNOWN;
+  }
+
+  #resolveDotImported(file: string, name: string, hops: number): GoEntity {
+    return this.#packages.listDotImports(file)
+      .map((target) => this.#selectExported(target, name, file, hops))
+      .find((entity) => entity.kind !== "external" && entity.kind !== "undecided") ?? UNKNOWN;
   }
 
   #toEntity(declaringPackage: GoPackage, name: string, declaration: GoDeclaration, hops: number): GoEntity {
@@ -203,7 +245,7 @@ export class GoResolver {
       case "function":
         return { kind: "function", declaration: declaration.declaration };
       case "type":
-        return { kind: "type", type: this.#resolveDeclaredType(declaringPackage, declaration.declaration, hops) };
+        return { kind: "type", type: this.#resolveDeclaredType(declaringPackage, name, declaration.variants, hops) };
       case "value": {
         const type = this.typeOf(this.#resolveVariable(declaration.type, declaration.initial?.value));
         return { kind: "packageValue", package: declaringPackage, name, type };
@@ -213,11 +255,13 @@ export class GoResolver {
     }
   }
 
-  #resolveDeclaredType(declaringPackage: GoPackage, type: GoTypeDeclaration, hops: number): GoType {
-    if (type.kind === "definition" && type.declaration.isAlias) {
-      return this.resolveType(toReference(type.declaration.underlyingType, type.declaration.file), hops + 1);
-    }
-    return { kind: "named", package: declaringPackage, type };
+  #resolveDeclaredType(declaringPackage: GoPackage, name: string, variants: readonly GoTypeDeclaration[], hops: number): GoType {
+    const isAlias = variants.some((variant) => variant.kind === "definition" && variant.declaration.isAlias);
+    if (!isAlias) return { kind: "named", package: declaringPackage, name, variants };
+    const [only, ...others] = variants;
+    return only?.kind === "definition" && others.length === 0
+      ? this.resolveType(toUnderlyingReference(only.declaration), hops + 1)
+      : UNKNOWN_TYPE;
   }
 
   #selectExported(target: GoImportTarget | undefined, name: string, file: string, hops: number): GoEntity {
@@ -241,23 +285,26 @@ export class GoResolver {
 
   // Go picks the shallowest member through embedded types. An embedded type that cannot be read may hold a shallower one.
   #findMember(type: GoType, name: string): GoEntity {
-    let level: readonly GoType[] = [type];
+    const visited = new Set<string>();
+    let level = takeUnvisited([type], visited);
     for (let depth = 0; depth <= MAX_TYPE_HOPS && level.length > 0; depth += 1) {
       const members = level.flatMap((candidate) => this.#listOwnMembers(candidate, name));
-      if (members.length === 1) return members[0] ?? UNKNOWN;
+      // Interfaces that declare one method alike can be embedded together.
+      const isSameMethod = members.every((member) => member.kind === "interfaceMethod");
+      if (members[0] && (members.length === 1 || isSameMethod)) return members[0];
       if (members.length > 1) return UNDECIDED;
 
       const [external] = level.filter((candidate) => candidate.kind === "external");
       if (external?.kind === "external") return level.length === 1 && depth === 0 ? { kind: "external", path: external.path } : UNKNOWN;
       if (level.some((candidate) => candidate.kind === "unknown")) return UNKNOWN;
-      level = level.flatMap((candidate) => this.#listEmbeddedTypes(candidate));
+      level = takeUnvisited(level.flatMap((candidate) => this.#listEmbeddedTypes(candidate)), visited);
     }
     return UNKNOWN;
   }
 
   #listOwnMembers(type: GoType, name: string): readonly GoEntity[] {
     if (type.kind === "named") {
-      const methods = type.package.methodsByType.get(type.type.declaration.name)?.get(name) ?? [];
+      const methods = type.package.methodsByType.get(type.name)?.get(name) ?? [];
       if (methods.length > 0) return methods.map((declaration) => ({ kind: "method", declaration }));
     }
 
@@ -275,6 +322,7 @@ export class GoResolver {
         structId: shape.structId,
         name,
         type: this.resolveType({ ...shape.scope, text: field.type }),
+        isTagged: field.tag !== undefined,
       }));
   }
 
@@ -284,6 +332,7 @@ export class GoResolver {
       const { embeds, file, typeParameters } = shape.declaration;
       return embeds.map((text) => this.resolveType({ text, file, localTypes: toLocalTypes(typeParameters) }));
     }
+    if (shape.isPartial) return [UNKNOWN_TYPE];
     return shape.fields
       .filter((field) => field.embedded)
       .map((field) => this.resolveType({ ...shape.scope, text: field.type }));
@@ -293,18 +342,27 @@ export class GoResolver {
   #findShape(type: GoType): StructShape | InterfaceShape {
     const underlying = this.#underlyingType(type);
     if (underlying.kind === "struct") return underlying;
-    if (underlying.kind !== "named" || underlying.type.kind === "definition") return EMPTY_SHAPE;
-    if (underlying.type.kind === "interface") return underlying.type;
-    const { id, fields, file, typeParameters } = underlying.type.declaration;
-    return { kind: "struct", structId: id, fields, scope: { text: "", file, localTypes: toLocalTypes(typeParameters) } };
+    if (underlying.kind !== "named") return EMPTY_SHAPE;
+    const [first, ...others] = underlying.variants;
+    if (first?.kind === "interface" && others.length === 0) return first;
+    if (first?.kind !== "struct") return { ...EMPTY_SHAPE, isPartial: true };
+
+    const { id, fields, file, typeParameters } = first.declaration;
+    const commonFields = fields.filter((field) => others.every((other) => hasField(other, field)));
+    const isPartial = others.some((other) => other.kind !== "struct" || other.declaration.fields.length !== commonFields.length)
+      || commonFields.length !== fields.length;
+    const scope = { text: "", file, localTypes: toLocalTypes(typeParameters) };
+    return { kind: "struct", structId: id, fields: commonFields, scope, isPartial };
   }
 
   #underlyingType(type: GoType): GoType {
     let current = type;
     for (let hops = 0; hops < MAX_TYPE_HOPS; hops += 1) {
-      if (current.kind !== "named" || current.type.kind !== "definition") return current;
-      const { underlyingType, file } = current.type.declaration;
-      current = this.resolveType(toReference(underlyingType, file));
+      if (current.kind !== "named") return current;
+      const [first, ...others] = current.variants;
+      if (first?.kind !== "definition") return current;
+      if (others.some((other) => !isSameDefinition(first, other))) return UNKNOWN_TYPE;
+      current = this.resolveType(toUnderlyingReference(first.declaration));
     }
     return UNKNOWN_TYPE;
   }
@@ -335,7 +393,7 @@ export class GoResolver {
     // `Func[T]` and `Type[T]` read as an index expression.
     if (operand.kind === "function" || operand.kind === "type" || operand.kind === "external") return operand;
     const type = this.#underlyingType(this.typeOf(operand));
-    const hasElements = type.kind === "list" || type.kind === "map";
+    const hasElements = type.kind === "list" || type.kind === "channel" || type.kind === "map";
     return hasElements ? { kind: "value", type: this.resolveType(type.element) } : UNKNOWN;
   }
 }
@@ -344,6 +402,16 @@ interface StructShape {
   readonly kind: "struct";
   readonly structId?: string | undefined;
   readonly fields: readonly GoFieldText[];
+  readonly scope: GoTypeReference;
+  /** Some build tags give the struct other fields. */
+  readonly isPartial?: boolean | undefined;
+}
+
+export interface GoDeclaredStruct {
+  readonly structId: string;
+  readonly name: string;
+  readonly fields: readonly GoFieldText[];
+  /** Gives meaning to the types of the fields. */
   readonly scope: GoTypeReference;
 }
 
@@ -354,8 +422,30 @@ interface InterfaceShape {
 
 const EMPTY_SHAPE: StructShape = { kind: "struct", fields: [], scope: { text: "", file: "", localTypes: [] } };
 
-function toReference(text: string, file: string): GoTypeReference {
-  return { text, file, localTypes: [] };
+function toUnderlyingReference({ underlyingType, file, typeParameters }: GoTypeAlias): GoTypeReference {
+  return { text: underlyingType, file, localTypes: toLocalTypes(typeParameters) };
+}
+
+function isSameDefinition(definition: GoTypeDeclaration, other: GoTypeDeclaration): boolean {
+  return definition.kind === "definition"
+    && other.kind === "definition"
+    && definition.declaration.underlyingType === other.declaration.underlyingType;
+}
+
+function hasField(type: GoTypeDeclaration, { name, type: fieldType, embedded }: GoFieldText): boolean {
+  return type.kind === "struct" && type.declaration.fields.some((field) =>
+    field.name === name && field.type === fieldType && field.embedded === embedded);
+}
+
+/** A type that embeds itself, or is embedded along many paths, is looked at once. */
+function takeUnvisited(types: readonly GoType[], visited: Set<string>): readonly GoType[] {
+  return types.filter((type) => {
+    if (type.kind !== "named" && type.kind !== "struct") return true;
+    const key = type.kind === "named" ? `${type.package.id}\0${type.name}` : `${type.scope.file}\0${type.scope.text}`;
+    const isFirst = !visited.has(key);
+    visited.add(key);
+    return isFirst;
+  });
 }
 
 function toLocalTypes(typeParameters: readonly string[]): readonly GoLocalType[] {

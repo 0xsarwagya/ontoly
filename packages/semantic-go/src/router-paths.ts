@@ -5,6 +5,8 @@ export interface GoPathText {
   readonly text: string;
   /** What comes before `text` and is only known at run time, with expressions in braces: `{config.RootPath}/v1`. */
   readonly unresolvedPrefix?: string | undefined;
+  /** What comes after `text` and is only known at run time. */
+  readonly unresolvedSuffix?: string | undefined;
 }
 
 export type PathJoiner = (prefix: string, path: string) => string;
@@ -12,6 +14,7 @@ export type PathJoiner = (prefix: string, path: string) => string;
 export interface GoRouterFramework {
   readonly name: "gin" | "echo" | "fiber" | "chi";
   readonly importPath: string;
+  readonly routerTypes: ReadonlySet<string>;
   /** Types that always serve from the root, so nothing can prefix them. */
   readonly rootTypes: ReadonlySet<string>;
   readonly routeMethods: ReadonlySet<string>;
@@ -26,6 +29,7 @@ const CAPITALIZED_METHODS = new Set(["Get", "Post", "Put", "Delete", "Patch"]);
 export const GIN_ROUTER: GoRouterFramework = {
   name: "gin",
   importPath: "github.com/gin-gonic/gin",
+  routerTypes: new Set(["Engine", "RouterGroup", "IRouter", "IRoutes"]),
   rootTypes: new Set(["Engine"]),
   routeMethods: UPPERCASE_METHODS,
   handlerPosition: -1,
@@ -35,6 +39,7 @@ export const GIN_ROUTER: GoRouterFramework = {
 export const ECHO_ROUTER: GoRouterFramework = {
   name: "echo",
   importPath: "github.com/labstack/echo",
+  routerTypes: new Set(["Echo", "Group"]),
   rootTypes: new Set(["Echo"]),
   routeMethods: UPPERCASE_METHODS,
   handlerPosition: 1,
@@ -44,6 +49,7 @@ export const ECHO_ROUTER: GoRouterFramework = {
 export const FIBER_ROUTER: GoRouterFramework = {
   name: "fiber",
   importPath: "github.com/gofiber/fiber",
+  routerTypes: new Set(["App", "Group", "Router"]),
   rootTypes: new Set(),
   routeMethods: CAPITALIZED_METHODS,
   handlerPosition: -1,
@@ -53,6 +59,7 @@ export const FIBER_ROUTER: GoRouterFramework = {
 export const CHI_ROUTER: GoRouterFramework = {
   name: "chi",
   importPath: "github.com/go-chi/chi",
+  routerTypes: new Set(["Mux", "Router"]),
   rootTypes: new Set(),
   routeMethods: CAPITALIZED_METHODS,
   handlerPosition: -1,
@@ -62,16 +69,32 @@ export const CHI_ROUTER: GoRouterFramework = {
 const FRAMEWORKS = [GIN_ROUTER, ECHO_ROUTER, FIBER_ROUTER, CHI_ROUTER];
 
 export function findRouterFramework(importPath: string): GoRouterFramework | undefined {
-  return FRAMEWORKS.find((framework) =>
-    importPath === framework.importPath || importPath.startsWith(`${framework.importPath}/v`));
+  return FRAMEWORKS.find((framework) => importPath.replace(/\/v\d+$/, "") === framework.importPath);
+}
+
+export function isKnownPath(path: GoPathText): boolean {
+  return path.unresolvedPrefix === undefined && path.unresolvedSuffix === undefined;
 }
 
 export function combinePaths(left: GoPathText, right: GoPathText, joinPath: PathJoiner): GoPathText {
-  if (right.unresolvedPrefix === undefined) {
-    return keepWholeSegments({ text: joinPath(left.text, right.text), unresolvedPrefix: left.unresolvedPrefix });
+  if (right.unresolvedPrefix !== undefined) return combineWithUnresolved(left, right, right.unresolvedPrefix);
+  if (left.unresolvedSuffix === undefined) {
+    return keepWholeSegments({ ...right, text: joinPath(left.text, right.text), unresolvedPrefix: left.unresolvedPrefix });
   }
-  const unresolvedPrefix = `${left.unresolvedPrefix ?? ""}${left.text}${right.unresolvedPrefix}`;
-  return keepWholeSegments({ text: right.text, unresolvedPrefix });
+  const addsNothing = right.unresolvedSuffix === undefined && joinPath("/parent", right.text) === "/parent";
+  return addsNothing ? left : keepWholeSegments({ ...right, unresolvedPrefix: writePath(left) });
+}
+
+function combineWithUnresolved(left: GoPathText, right: GoPathText, unresolvedPrefix: string): GoPathText {
+  const endsUnresolved = right.text === "" && left.text !== "";
+  return endsUnresolved
+    ? { ...left, unresolvedSuffix: `${left.unresolvedSuffix ?? ""}${writePath(right)}` }
+    : { ...right, unresolvedPrefix: `${writePath(left)}${unresolvedPrefix}` };
+}
+
+/** The whole path, with the parts that are only known at run time in braces. */
+export function writePath({ unresolvedPrefix = "", text, unresolvedSuffix = "" }: GoPathText): string {
+  return `${unresolvedPrefix}${text}${unresolvedSuffix}`;
 }
 
 // After `{name}`, the text up to the next slash belongs to a segment that is not known.
@@ -80,6 +103,7 @@ function keepWholeSegments(path: GoPathText): GoPathText {
   const firstSlash = path.text.indexOf("/");
   const segmentEnd = firstSlash === -1 ? path.text.length : firstSlash;
   return {
+    ...path,
     text: path.text.slice(segmentEnd),
     unresolvedPrefix: `${path.unresolvedPrefix}${path.text.slice(0, segmentEnd)}`,
   };

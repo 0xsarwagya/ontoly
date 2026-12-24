@@ -9,7 +9,8 @@ import {
   stableHash,
   type SourceSpan,
 } from "@0xsarwagya/ontoly-core";
-import { createSpan as nodeSpan, GoBodyAnalyzer } from "./body";
+import { GoBodyAnalyzer } from "./body";
+import { createSpan as nodeSpan } from "./syntax";
 import { createGoValueFlow, GoScope, type GoValueFlow, type MutableGoValueFlow } from "./values";
 
 export {
@@ -21,6 +22,7 @@ export {
   type GoLocalType,
   type GoPackageValue,
   type GoReturn,
+  type GoStructLiteral,
   type GoTypeReference,
   type GoValue,
   type GoValueFlow,
@@ -171,6 +173,7 @@ export interface GoTypeAlias {
   readonly underlyingType: string;
   readonly isAlias: boolean;
   readonly exported: boolean;
+  readonly typeParameters: readonly string[];
 }
 
 export interface GoConstant {
@@ -557,7 +560,7 @@ function analyzeBody(ctx: FileContext, node: SyntaxNode, ownerId: string, typePa
 function recordPackageValues(ctx: FileContext, spec: SyntaxNode): void {
   const names = spec.childrenForFieldName("name").filter((name) => name.isNamed);
   const values = new GoBodyAnalyzer(ctx, ctx.moduleId)
-    .visitValues(spec.childForFieldName("value"), names.length, new GoScope());
+    .visitInitializer(spec.childForFieldName("value"), names.length, new GoScope());
   names.forEach((name, index) => {
     const value = values[index];
     if (value) ctx.flow.packageValues.push({ file: ctx.file, name: name.text, value });
@@ -642,6 +645,7 @@ function processTypeSpec(ctx: FileContext, node: SyntaxNode): void {
       underlyingType: typeNode.text,
       isAlias: false,
       exported: isExported(typeName),
+      typeParameters,
     });
   }
 }
@@ -661,6 +665,7 @@ function processTypeAliasNode(ctx: FileContext, node: SyntaxNode): void {
     underlyingType: typeNode.text,
     isAlias: true,
     exported: isExported(typeName),
+    typeParameters: extractTypeParameters(node.childForFieldName("type_parameters")),
   });
 }
 
@@ -886,8 +891,7 @@ function extractTypeParameters(node: SyntaxNode | null): string[] {
   for (let i = 0; i < node.namedChildCount; i++) {
     const child = node.namedChild(i)!;
     if (child.type === "type_parameter_declaration") {
-      const nameNode = child.namedChildren.find(c => c.type === "identifier");
-      if (nameNode) params.push(nameNode.text);
+      params.push(...child.namedChildren.filter((name) => name.type === "identifier").map((name) => name.text));
     }
   }
   return params;

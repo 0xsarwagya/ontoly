@@ -33,7 +33,10 @@ export interface GoVariableValue {
   readonly kind: "variable";
   readonly name: string;
   readonly type?: GoTypeReference | undefined;
-  /** Every value the source gives the variable, its declaration first. */
+  /**
+   * Every value the source gives the variable, its declaration first. Holds nil for a declaration without a value
+   * when a nested block assigns the first one, and an unknown value when the variable's address is taken.
+   */
   readonly assigned: GoValueId[];
 }
 
@@ -63,14 +66,21 @@ export interface GoPackageValue {
 }
 
 export interface GoAssignment {
+  readonly file: string;
   readonly target: GoValueId;
   readonly value: GoValueId;
 }
 
 export interface GoFieldValue {
-  readonly structType: GoTypeReference;
-  readonly field: string;
+  /** Absent in a literal that lists its fields by position. */
+  readonly name?: string | undefined;
   readonly value: GoValueId;
+}
+
+/** A composite literal that is not a list or a map. */
+export interface GoStructLiteral {
+  readonly structType: GoTypeReference;
+  readonly fields: readonly GoFieldValue[];
 }
 
 export interface GoReturn {
@@ -84,10 +94,9 @@ export interface GoValueFlow {
   readonly values: readonly GoValue[];
   readonly calls: readonly GoCallValues[];
   readonly packageValues: readonly GoPackageValue[];
-  /** Assignments to package-level variables and struct fields. */
+  /** Assignments to package-level variables and struct fields; an unknown value when their address is taken. */
   readonly assignments: readonly GoAssignment[];
-  /** Fields set in keyed composite literals. */
-  readonly fieldValues: readonly GoFieldValue[];
+  readonly structLiterals: readonly GoStructLiteral[];
   readonly returns: readonly GoReturn[];
 }
 
@@ -99,7 +108,7 @@ export interface MutableGoValueFlow extends GoValueFlow {
   readonly calls: GoCallValues[];
   readonly packageValues: GoPackageValue[];
   readonly assignments: GoAssignment[];
-  readonly fieldValues: GoFieldValue[];
+  readonly structLiterals: GoStructLiteral[];
   readonly returns: GoReturn[];
 }
 
@@ -109,7 +118,7 @@ export function createGoValueFlow(): MutableGoValueFlow {
     calls: [],
     packageValues: [],
     assignments: [],
-    fieldValues: [],
+    structLiterals: [],
     returns: [],
   };
 }
@@ -147,6 +156,10 @@ export class GoScope {
   }
 
   findValue(name: string): GoValueId | undefined {
-    return this.#valueIds.get(name) ?? this.#parent?.findValue(name);
+    for (let scope: GoScope | undefined = this; scope; scope = scope.#parent) {
+      const valueId = scope.#valueIds.get(name);
+      if (valueId !== undefined) return valueId;
+    }
+    return undefined;
   }
 }

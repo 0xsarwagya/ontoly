@@ -2,6 +2,7 @@
 export type GoTypeShape =
   | { readonly kind: "named"; readonly qualifier?: string | undefined; readonly name: string }
   | { readonly kind: "list"; readonly element: string }
+  | { readonly kind: "channel"; readonly element: string }
   | { readonly kind: "map"; readonly key: string; readonly element: string }
   | { readonly kind: "function"; readonly results: readonly string[] }
   | { readonly kind: "struct"; readonly fields: readonly GoFieldText[] }
@@ -11,6 +12,7 @@ export interface GoFieldText {
   readonly name: string;
   readonly type: string;
   readonly embedded: boolean;
+  readonly tag?: string | undefined;
 }
 
 const NAMED_TYPE = /^([\p{L}_][\p{L}\p{N}_]*)(?:\s*\.\s*([\p{L}_][\p{L}\p{N}_]*))?/u;
@@ -30,7 +32,7 @@ export function parseGoType(typeText: string): GoTypeShape {
   if (/^struct\s*\{/.test(text)) return { kind: "struct", fields: parseFields(text) };
 
   const channel = CHANNEL_TYPE.exec(text);
-  if (channel) return { kind: "list", element: text.slice(channel[0].length) };
+  if (channel) return { kind: "channel", element: text.slice(channel[0].length) };
 
   const [, first, second] = NAMED_TYPE.exec(text) ?? [];
   if (!first || TYPE_KEYWORDS.has(first)) return { kind: "other" };
