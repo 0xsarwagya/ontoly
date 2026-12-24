@@ -11,7 +11,10 @@ describe("called name", () => {
     ["mailer[\"send\"]", "send"],
     ["this.#flush", "#flush"],
     ["भेजें", "भेजें"],
+    ["mailer[\"send\"]!", "send"],
     ["handlers[index]", undefined],
+    ["(create)", undefined],
+    ["", undefined],
   ])("finds the name in %s", (callee, name) => {
     expect(findCalledName(callee)).toBe(name);
   });

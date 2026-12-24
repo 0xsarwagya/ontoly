@@ -4,7 +4,8 @@ export const CALL_SITES_METADATA_KEY = "callSites";
 
 const MAX_POSSIBLE_CALLEE_LENGTH = 80;
 const MAX_CALLED_NAME_LENGTH = 200;
-const CALLED_NAME_PATTERN = /([\p{ID_Continue}$#]+)(?:["'`]\])?!*$/u;
+const NAME_CHARACTER_PATTERN = /[\p{ID_Continue}$#]/u;
+const CLOSED_LITERAL_PATTERN = /["'`]\]$/;
 
 // `unresolved` calls repository code without an edge; `possible` has an unknown target whose name the repository declares.
 export type CallResolution = "resolved" | "unresolved" | "possible";
@@ -30,7 +31,24 @@ export type CallSiteSummary = {
 
 /** The function or method name a callee expression ends in, such as `send` in `this.mailer.send` or `mailer["send"]`. */
 export function findCalledName(callee: string): string | undefined {
-  return CALLED_NAME_PATTERN.exec(callee.slice(-MAX_CALLED_NAME_LENGTH))?.[1];
+  const characters = [...callee.slice(-MAX_CALLED_NAME_LENGTH)];
+  let end = characters.length;
+
+  while (characters[end - 1] === "!") {
+    end -= 1;
+  }
+
+  if (CLOSED_LITERAL_PATTERN.test(characters.slice(0, end).slice(-2).join(""))) {
+    end -= 2;
+  }
+
+  let start = end;
+
+  while (NAME_CHARACTER_PATTERN.test(characters[start - 1] ?? "")) {
+    start -= 1;
+  }
+
+  return characters.slice(start, end).join("") || undefined;
 }
 
 export function readCallSiteSummary(metadata: JsonObject | undefined): CallSiteSummary | undefined {
