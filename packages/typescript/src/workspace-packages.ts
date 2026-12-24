@@ -2,13 +2,14 @@ import { isBuiltin } from "node:module";
 import { dirname, extname, join, relative } from "node:path";
 import { normalizePath } from "@0xsarwagya/ontoly-core";
 import ts from "typescript";
-import { isSatisfiedBy, type DependencySpec } from "./dependency-specs";
+import { isReplaced, listOverrides, type OverridingManifest } from "./dependency-overrides";
+import { isSatisfiedBy, type DependencyCandidate, type DependencySpec } from "./dependency-specs";
 import { findPackageEntry, type PackageManifest } from "./package-entries";
-import { isWorkspaceMember, listMemberPatterns, readDefaultCatalog, type WorkspaceManifest } from "./workspace-members";
+import { isWorkspaceMember, listMemberPatterns, readPnpmMap, type WorkspaceManifest } from "./workspace-members";
 
 const DEFAULT_CATALOG_PATTERN = /^catalog:(?:default)?$/;
 
-interface RepositoryManifest extends PackageManifest, WorkspaceManifest {
+interface RepositoryManifest extends PackageManifest, WorkspaceManifest, OverridingManifest {
   readonly dependencies?: unknown;
   readonly devDependencies?: unknown;
   readonly peerDependencies?: unknown;
@@ -88,8 +89,7 @@ export class WorkspacePackages {
   // A member can share its name with another package that the importer asks for.
   private isLinked(name: string, importer: string, workspacePackage: WorkspacePackage): boolean {
     const dependency = this.findDependency(name, importer);
-    const candidate = { ...workspacePackage, version: workspacePackage.manifest.version };
-    return dependency === undefined || isSatisfiedBy(dependency, candidate);
+    return dependency === undefined || isSatisfiedBy(dependency, toCandidate(workspacePackage));
   }
 
   private findDependency(name: string, importer: string): DependencySpec | undefined {
@@ -144,11 +144,23 @@ function findWorkspaces(
   return directories
     .flatMap((directory) => {
       const pnpmWorkspace = readFile(joinPath(directory, "pnpm-workspace.yaml")) ?? "";
-      const patterns = listMemberPatterns(manifestsByDirectory.get(directory) ?? {}, pnpmWorkspace);
-      const packagesByName = findMembers(directory, patterns, manifestsByDirectory);
-      return patterns.length > 0 ? [{ directory, packagesByName, catalog: readDefaultCatalog(pnpmWorkspace) }] : [];
+      const manifest = manifestsByDirectory.get(directory) ?? {};
+      const patterns = listMemberPatterns(manifest, pnpmWorkspace);
+
+      if (patterns.length === 0) {
+        return [];
+      }
+
+      const overrides = [...listOverrides(manifest), ...readPnpmMap(pnpmWorkspace, "overrides")];
+      const packages = [...findMembers(directory, patterns, manifestsByDirectory)]
+        .filter(([, workspacePackage]) => !isReplaced(toCandidate(workspacePackage), overrides, directory));
+      return [{ directory, packagesByName: new Map(packages), catalog: readPnpmMap(pnpmWorkspace, "catalog") }];
     })
     .sort((left, right) => right.directory.length - left.directory.length);
+}
+
+function toCandidate({ name, directory, manifest }: WorkspacePackage): DependencyCandidate {
+  return { name, directory, version: manifest.version };
 }
 
 // A name two members share is left out: nothing says which one an import means.

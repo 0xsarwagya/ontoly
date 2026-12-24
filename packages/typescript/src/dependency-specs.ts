@@ -42,7 +42,10 @@ export function isSatisfiedBy({ spec, directory }: DependencySpec, candidate: De
   return alias === candidate.name && (ANY_WORKSPACE_VERSION_PATTERN.test(range) || isInRange(candidate.version, range));
 }
 
-function isInRange(version: unknown, range: string): boolean {
+function isInRange(version: unknown, declaredRange: string): boolean {
+  // TypeScript reads neither `>= 1.0.0` nor `v1.0.0`.
+  const range = declaredRange.replace(/([<>=^~])\s+|(?<![\w.-])v(?=\d)/g, "$1");
+
   if (typeof version !== "string" || !/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(version)) {
     return false;
   }

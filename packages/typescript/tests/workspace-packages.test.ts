@@ -9,7 +9,10 @@ import {
   createInMemoryCompilerHost,
   type TypeScriptProject,
 } from "../src/index";
+import { isWorkspaceMember } from "../src/workspace-members";
 import { WorkspacePackages } from "../src/workspace-packages";
+
+vi.mock("../src/workspace-members", { spy: true });
 
 const FIXTURE_TIMEOUT_MS = 60_000;
 const APP_FILE = "apps/api/src/app.ts";
@@ -168,6 +171,21 @@ describe("workspace package entries", () => {
       "ui",
       "src/index.ts",
     ],
+    [
+      "the files a source condition holds",
+      ["src/index.ts", "src/real.ts"],
+      { exports: { source: { types: "./src/real.ts", default: "./src/real.ts" }, default: "./dist/index.js" } },
+      "ui",
+      "src/real.ts",
+    ],
+    [
+      "the list a source condition holds",
+      ["src/index.ts", "src/real.ts"],
+      { exports: { source: ["./src/real.ts"], default: "./dist/index.js" } },
+      "ui",
+      "src/real.ts",
+    ],
+    ["a source named like a bundle", ["src/a.ts", "src/a.min.ts"], { exports: { "./*": "./dist/*.js" } }, "ui/a.min", "src/a.min.ts"],
     ["bundles named after their format", ["src/index.ts"], { main: "dist/index.cjs.js", module: "dist/index.esm.js" }, "ui", "src/index.ts"],
     ["a UMD bundle", ["src/index.ts"], { main: "dist/index.umd.cjs", types: "dist/index.d.ts" }, "ui", "src/index.ts"],
     [
@@ -211,6 +229,18 @@ describe("workspace package entries", () => {
       "the source of one branch when another disagrees",
       ["src/native.ts", "src/node.ts"],
       { exports: { "react-native": { source: "./src/native.ts", default: "./dist/native.js" }, default: "./dist/node.js" } },
+      "ui",
+    ],
+    [
+      "source conditions that name different files",
+      ["src/browser.ts", "src/node.ts"],
+      { exports: { source: { browser: "./src/browser.ts", default: "./src/node.ts" }, default: "./dist/node.js" } },
+      "ui",
+    ],
+    [
+      "the plain source when one bundle has its own",
+      ["src/index.ts", "src/index.esm.ts"],
+      { main: "dist/index.cjs.js", module: "dist/index.esm.js" },
       "ui",
     ],
     [
@@ -259,9 +289,38 @@ describe("workspace members", () => {
     ],
     ["an excluded directory itself", "packages/a/test", "express", { "package.json": { workspaces: ["packages/**", "!**/test/**"] } }],
     ["an exclusion it cannot read", "packages/ui", "ui", { "package.json": { workspaces: ["packages/*", "!packages/@(ui|x)"] } }],
+    ["an exclusion with nested braces", "packages/ui", "ui", { "package.json": { workspaces: ["packages/*", "!packages/{ui,{a,b}}"] } }],
     ["a name two members share", "packages/ui", "ui", { "package.json": ROOT_MANIFEST, "packages/app/package.json": { name: "ui" } }],
   ])("never include %s", (_case, directory, name, manifests) => {
     expect(findEntry(directory, name, manifests)).toBeUndefined();
+  });
+
+  it.each<readonly [string, Manifests]>([
+    ["pnpm.overrides", { "package.json": { ...ROOT_MANIFEST, pnpm: { overrides: { ui: "file:./vendor/ui" } } } }],
+    ["overrides", { "package.json": { ...ROOT_MANIFEST, overrides: { ui: "npm:fork@1.0.0" } } }],
+    ["overrides below a parent", { "package.json": { ...ROOT_MANIFEST, overrides: { app: { ui: "1.0.0" } } } }],
+    ["overrides with their own child", { "package.json": { ...ROOT_MANIFEST, overrides: { ui: { ".": "1.0.0", x: "1.0.0" } } } }],
+    ["resolutions", { "package.json": { ...ROOT_MANIFEST, resolutions: { "**/ui": "1.0.0" } } }],
+    ["an override of one version", { "package.json": { ...ROOT_MANIFEST, pnpm: { overrides: { "app@2>ui@>=2.0.0": "1.0.0" } } } }],
+    ["pnpm-workspace.yaml", { "pnpm-workspace.yaml": "packages:\n  - packages/*\noverrides:\n  'ui@>=1 <3': link:./vendor/ui\n" }],
+    ["an inline pnpm-workspace.yaml map", { "pnpm-workspace.yaml": "packages: [packages/*]\noverrides: { x: 1.0.0, 'ui': 1.0.0 }\n" }],
+  ])("give way to another package named in %s", (_case, manifests) => {
+    expect(findEntry("packages/ui", "ui", manifests)).toBeUndefined();
+  });
+
+  it.each([{ ui: "workspace:*" }, { "@acme/ui": "1.0.0" }, { "ui>react": "1.0.0" }, { "ui@2>react": "1.0.0" }])(
+    "keep their name with the overrides %o",
+    (overrides) => {
+      expect(findEntry("packages/ui", "ui", { "package.json": { ...ROOT_MANIFEST, pnpm: { overrides } } })).toBe("packages/ui/index.ts");
+    },
+  );
+
+  it("are looked up once per package, however many directories there are", () => {
+    vi.mocked(isWorkspaceMember).mockClear();
+    const sources = Array.from({ length: 50 }, (_, index) => `packages/ui/src/${index}/a.ts`);
+    createWorkspacePackages(sources, { "package.json": ROOT_MANIFEST, "packages/ui/package.json": { name: "ui" } });
+
+    expect(isWorkspaceMember).toHaveBeenCalledTimes(1);
   });
 
   it("give way to an installed package of the same name", () => {
@@ -282,7 +341,7 @@ describe("a declared dependency on a workspace member", () => {
     }).findEntry("ui", IMPORTER);
 
   it.each([
-    "*", "2.9.0", "^2.0.0", "~2.9.0", "2.x", ">=2.0.0", "1 - 3", "^1.0.0 || ^2.0.0", "catalog:",
+    "*", "2.9.0", "v2.9.0", "^ 2.9.0", ">= 2.0.0", "^2.0.0", "~2.9.0", "2.x", ">=2.0.0", "1 - 3", "^1.0.0 || ^2.0.0", "catalog:",
     "workspace:*", "workspace:^", "workspace:~2.9.0", "workspace:ui@*", "workspace:../ui",
     "file:../ui", "link:../ui/", "portal:../ui",
   ])("means the member with %s", (spec) => {

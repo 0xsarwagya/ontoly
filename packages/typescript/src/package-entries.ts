@@ -53,13 +53,21 @@ function listTargetSources(target: EntryTarget, subpath: string, findSource: Fin
     return canBeIgnored ? [] : [sources];
   }
 
-  const declared = target.find(({ condition }) => condition === SOURCE_CONDITION)?.target;
-  const declaredSources = typeof declared === "string" && isCode(declared) ? findExactSources(declared, findSource) : [];
+  const declaredSources = target
+    .filter(({ condition }) => condition === SOURCE_CONDITION)
+    .flatMap((branch) => listTargetPaths(branch.target))
+    .filter(isCode)
+    .map((path) => findExactSources(path, findSource))
+    .filter((sources) => sources.length > 0);
   return declaredSources.length > 0
-    ? [declaredSources]
+    ? declaredSources
     : target
       .filter(({ condition }) => condition !== SOURCE_CONDITION)
       .flatMap((branch) => listTargetSources(branch.target, subpath, findSource));
+}
+
+function listTargetPaths(target: EntryTarget): readonly string[] {
+  return typeof target === "string" ? [target] : target.flatMap((branch) => listTargetPaths(branch.target));
 }
 
 /** The manifest fields that name the package root. */
@@ -137,17 +145,17 @@ function isCode(path: string): boolean {
 // Built files keep their path below the output directory, so only output directories are dropped from it.
 function findTargetSources(target: string, subpath: string, findSource: FindSource): readonly string[] {
   const exactSources = findExactSources(target, findSource);
+  const findSourcesOf = (paths: readonly string[]): readonly string[] =>
+    [...new Set(paths.flatMap((path) => findFirstSource([`src/${path}`, path], hasExtension(target), findSource)))];
 
   if (exactSources.length > 0) {
     return exactSources;
   }
 
   const segments = splitPath(target);
-  const sources = listOutputDepths(segments, subpath)
-    .map((depth) => segments.slice(depth).join("/"))
-    .flatMap((path) => [path, path.replace(BUNDLE_FORMAT_PATTERN, "")])
-    .flatMap((path) => findFirstSource([`src/${path}`, path], hasExtension(target), findSource));
-  return [...new Set(sources)];
+  const paths = listOutputDepths(segments, subpath).map((depth) => segments.slice(depth).join("/"));
+  const sources = findSourcesOf(paths);
+  return sources.length > 0 ? sources : findSourcesOf(paths.map((path) => path.replace(BUNDLE_FORMAT_PATTERN, "")));
 }
 
 function findExactSources(target: string, findSource: FindSource): readonly string[] {

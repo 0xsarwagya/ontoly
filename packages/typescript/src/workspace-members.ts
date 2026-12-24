@@ -1,7 +1,7 @@
 import { normalizePath } from "@0xsarwagya/ontoly-core";
 
 const GLOB_TOKEN_PATTERN = /\*\*\/|\*\*|\*|\{[^{}]*\}|[^*{]+|\{/g;
-const UNREADABLE_GLOB_PATTERN = /[?[\]]|[@+*!]\(/;
+const UNREADABLE_GLOB_PATTERN = /[?[\]]|[@+*!]\(|\{[^}]*\{/;
 
 export interface WorkspaceManifest {
   readonly workspaces?: unknown;
@@ -68,11 +68,11 @@ function escapeRegExp(text: string): string {
   return text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
 }
 
-/** The default catalog of `pnpm-workspace.yaml`: the version range of each dependency. */
-export function readDefaultCatalog(yaml: string): ReadonlyMap<string, string> {
-  const entries = readYamlSection(yaml, "catalog")
-    .split(/\r?\n/)
-    .map((line) => /^\s+(['"]?)([^\s'"#:]+)\1\s*:\s+(.*)$/.exec(line));
+/** A map of text in `pnpm-workspace.yaml`, such as `catalog` or `overrides`, as a block or inline. */
+export function readPnpmMap(yaml: string, key: string): ReadonlyMap<string, string> {
+  const entries = readYamlSection(yaml, key)
+    .split(/\r?\n|[{,}]/)
+    .map((line) => /^\s*(['"]?)([^'"#]+?)\1\s*:\s+(.*)$/.exec(line));
   return new Map(entries.flatMap((entry) => entry ? [[entry[2] ?? "", parseYamlText(entry[3] ?? "")] as const] : []));
 }
 
