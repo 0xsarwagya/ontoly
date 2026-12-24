@@ -35,7 +35,7 @@ where the graph ends.
   standard library that cannot be told apart from repository code: a TypeScript
   package or global without installed types, a Go package whose name differs from
   its import path (`redis` from `go-redis`), and a Python module that shares its
-  name with a repository directory.
+  name with a repository file or directory.
 - Only direct calls to the target are checked, not calls to its callers. Import
   aliases (`import { load as read }`), functions passed as values and
   reflection leave no name to match, so an empty result never proves that a
@@ -43,8 +43,10 @@ where the graph ends.
 - Some calls are never read, so they are neither edges nor unresolved: those in
   Go package-level `var` initializers, in Python decorator arguments, default
   arguments and class bodies, and in TypeScript enum initializers and default
-  parameters of methods and constructors. Calls to a Python package that
-  `package-dir` maps to another directory name are not reported either.
+  parameters.
+- Two more kinds of call are left out without a report: those to a Python package
+  that `package-dir` maps to another directory name, and those on a variable that
+  reuses an import's name in a block outside any function.
 
 ## Framework support
 

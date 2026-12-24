@@ -108,6 +108,9 @@ diagnostic and lowers its confidence.
 - `sites`: the first 20 as `{ file, line, callee, isTest }`, source files first.
 - `warning`: set when `total` is above 0, or when no caller was found at all.
 
+When the target of `query callers` is anything else and has no callers, the
+result has a `warning` instead. The other commands do not add it.
+
 The text output prints the same warning and sites below the result.
 
 ## Interactive Folder Selection
