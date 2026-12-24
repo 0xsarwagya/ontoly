@@ -2,6 +2,14 @@
 
 All notable Ontoly changes are tracked here.
 
+## Unreleased
+
+### Fixed
+
+- **FastAPI routes on controller classes are in the graph, with full paths.** Only decorated functions became routes, so an app that declares its routes on class methods lost most of them, and `ontoly coverage` still reported 100%. Methods now count too, and each path joins the prefixes of `APIRouter`, `include_router` and `mount`, nested ones included. A path whose prefix is not certain keeps its certain end and is marked `isPathPartial`. A route's id changes when its path gains a prefix. `@mock.patch("...")` no longer counts as a route. On Mealie, routes go from 28 to all 294 in source.
+- **Route coverage counts what the source declares.** A FastAPI route declaration that has no `Route` node now lowers the `Routes` figure and is listed as `file:line decorator`.
+- **Python calls resolve through star re-exports and types.** `ontoly query callers` missed calls through `from .urls import *`, typed parameters and attributes, properties, awaited calls, inferred returns and methods inherited from generic bases. These now have `CALLS` edges when exactly one target is certain; an uncertain target still gets none. Edges to a module-level function that a local name shadows are gone. The Python frontend cache is bumped, so the first build after upgrading analyzes Python files again.
+
 ## 1.4.1
 
 ### Fixed

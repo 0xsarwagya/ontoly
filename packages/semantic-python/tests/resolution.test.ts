@@ -53,6 +53,7 @@ describe("Python name resolution on a three-file package", () => {
       "shop/models.py:format_name -> shop/models.py:_clean",
       "shop/service.py:checkout -> shop/models.py:format_name",
       "shop/service.py:Order.total -> shop/service.py:Order.subtotal",
+      "shop/service.py:checkout -> shop/models.py:Base.save",
     ]);
   });
 

@@ -58,7 +58,7 @@ The command writes:
 - Packages
 - Services
 - Controllers
-- Routes
+- Routes: `Route` nodes with a handler and a mounting edge, out of all `Route` nodes plus the route declarations in FastAPI source that got no node; each missed declaration is listed as `file:line decorator`, and `metadata.declaredInSource` gives the number of FastAPI declarations.
 - Dependency Injection
 - Calls: TS/JS, Calls: Python, Calls: Go: resolved call sites out of those whose callee is rooted at `this`/`super` or `self`/`cls`, or is named from a declaration or import in the repository (for Go, a function or method of the same package, or a package under the `go.mod` module path); calls to built-ins, globals, third-party packages, passed-in callables and constructors are left out, and up to 20 unresolved sites are listed as `file:line callee`.
 - Configuration

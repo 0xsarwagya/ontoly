@@ -24,7 +24,11 @@ import {
   type RouteDeclaredFact,
   type SemanticFact,
 } from "@0xsarwagya/ontoly-semantic";
-import { PythonNameResolver } from "./resolution";
+import { PythonCallResolver } from "./call-resolution";
+import { addRouteDeclarationSummaries, createFastApiAnalyzer } from "./fastapi";
+import { analyzeTypes } from "./type-inference";
+
+export { createFastApiAnalyzer } from "./fastapi";
 
 export interface PythonFrameworkAnalyzer {
   readonly id: string;
@@ -90,6 +94,9 @@ export function generatePythonCompilerArtifacts(
   addPythonSymbols(input.project, symbols);
   addPythonRelationships(input.project, symbols, relationships);
   addPythonRoutes(input.project, facts, symbols, relationships);
+  if (detections.some((detection) => detection.framework === "FastAPI" && detection.detected)) {
+    addRouteDeclarationSummaries(input.project, facts, symbols);
+  }
 
   return {
     symbols: [...symbols.values()].sort((a, b) => compareCodeUnits(a.id, b.id)),
@@ -123,7 +130,16 @@ function addPythonRoutes(
     const moduleId = fileIds.get(fact.file);
     if (moduleId) {
       addRouteFact(fact, { moduleId, language: "python", provenance: provenance() }, symbols, relationships);
+      markPartialPath(fact, symbols);
     }
+  }
+}
+
+// The router's full prefix is not certain from source, so the path may lack its beginning.
+function markPartialPath(fact: RouteDeclaredFact, symbols: Map<string, CompilerSymbol>): void {
+  const route = symbols.get(fact.routeId);
+  if (route && fact.metadata?.isPathPartial === true) {
+    symbols.set(fact.routeId, { ...route, metadata: { ...route.metadata, isPathPartial: true } });
   }
 }
 
@@ -301,7 +317,7 @@ function addPythonRelationships(
     });
   }
 
-  const resolver = new PythonNameResolver(project);
+  const { names: resolver, types } = analyzeTypes(project);
 
   for (const imp of project.imports) {
     const sourceFile = fileById.get(imp.file);
@@ -359,9 +375,10 @@ function addPythonRelationships(
   }
 
   const callSites: CallSite[] = [];
+  const callResolver = new PythonCallResolver(resolver, types);
   for (const call of project.calls) {
-    const targetId = resolver.callTargetId(call);
-    if (resolver.isRepositoryCall(call)) {
+    const targetId = callResolver.callTargetId(call);
+    if (callResolver.isRepositoryCall(call)) {
       callSites.push({
         file: call.file,
         line: call.span.startLine,
@@ -420,13 +437,6 @@ const DJANGO_MODULES = new Set([
   "django.views", "django.conf", "django.contrib", "django.middleware",
   "django.core", "django.forms", "django.template",
 ]);
-
-const FASTAPI_MODULES = new Set([
-  "fastapi", "fastapi.routing", "fastapi.responses", "fastapi.middleware",
-  "fastapi.security", "fastapi.params",
-]);
-
-const HTTP_METHODS = new Set(["get", "post", "put", "delete", "patch", "head", "options"]);
 
 export function createDjangoAnalyzer(): PythonFrameworkAnalyzer {
   return {
@@ -536,103 +546,6 @@ function analyzeDjango(project: PythonProject): SemanticFact[] {
         routeId: "",
         authorization: false,
         span: cls.span,
-      } as SemanticFact);
-    }
-  }
-
-  return facts;
-}
-
-export function createFastApiAnalyzer(): PythonFrameworkAnalyzer {
-  return {
-    id: "@0xsarwagya/ontoly-semantic-python:fastapi",
-    name: "FastAPI",
-    version: "1.0.0",
-    capabilities: ["routes", "dependency-injection", "models"],
-    detect: (project) => {
-      const importEvidence = project.imports
-        .filter((i) => FASTAPI_MODULES.has(i.module) || i.module.startsWith("fastapi."))
-        .map((i) => i.module);
-      const decoratorEvidence = project.decorators
-        .filter((d) => HTTP_METHODS.has(d.name.split(".").pop() ?? ""))
-        .map((d) => `@${d.name}`);
-      const evidence = [...new Set([...importEvidence, ...decoratorEvidence])].sort();
-      return {
-        framework: "FastAPI",
-        detected: evidence.length > 0,
-        confidence: importEvidence.length > 0 ? "exact" : "inferred",
-        evidence,
-        analyzerId: "@0xsarwagya/ontoly-semantic-python:fastapi",
-        analyzerVersion: "1.0.0",
-        coverage: evidence.length > 0 ? 100 : 0,
-      };
-    },
-    analyze: (project) => analyzeFastApi(project),
-  };
-}
-
-function analyzeFastApi(project: PythonProject): SemanticFact[] {
-  const facts: SemanticFact[] = [];
-  const base: Pick<SemanticFact, "analyzerId" | "framework" | "confidence"> = {
-    analyzerId: "@0xsarwagya/ontoly-semantic-python:fastapi",
-    framework: "FastAPI",
-    confidence: "exact",
-  };
-
-  for (const func of project.functions) {
-    for (const dec of func.decorators) {
-      const parts = dec.name.split(".");
-      const method = parts.pop()?.toLowerCase() ?? "";
-      if (!HTTP_METHODS.has(method)) continue;
-
-      const path = dec.arguments[0]?.replace(/['"]/g, "") ?? "/";
-      const routeName = `${method.toUpperCase()}:${path}`;
-      const routeId = createNodeId({ type: "Route", name: routeName });
-
-      facts.push({
-        ...base,
-        kind: "RouteDeclared",
-        routeId,
-        name: routeName,
-        method: method.toUpperCase(),
-        path,
-        file: func.file,
-        handlerId: func.id,
-        mountedById: func.id,
-        decorator: dec.expression,
-        span: func.span,
-      } as SemanticFact);
-    }
-
-    for (const param of func.parameters) {
-      if (param.annotation === "Depends" || param.defaultValue?.startsWith("Depends(")) {
-        const dependencyExpr = param.defaultValue ?? param.annotation ?? "";
-        facts.push({
-          ...base,
-          kind: "DependencyInjected",
-          fromClassId: func.id,
-          toId: createNodeId({ type: "Function", name: dependencyExpr }),
-          parameter: param.name,
-          token: dependencyExpr,
-          span: func.span,
-        } as SemanticFact);
-      }
-    }
-  }
-
-  for (const cls of project.classes) {
-    const isBaseModel = cls.bases.some((b) => b === "BaseModel" || b === "pydantic.BaseModel");
-    if (isBaseModel) {
-      facts.push({
-        ...base,
-        kind: "ProviderDeclared",
-        providerId: cls.id,
-        name: cls.name,
-        file: cls.file,
-        classId: cls.id,
-        providerKind: "class",
-        span: cls.span,
-        metadata: { fastapiKind: "pydantic-model" },
       } as SemanticFact);
     }
   }

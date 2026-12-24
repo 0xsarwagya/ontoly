@@ -12,6 +12,7 @@ import {
   type SoftwareGraphNode,
 } from "./index";
 import { CALL_SITES_METADATA_KEY } from "./call-sites";
+import { ROUTE_DECLARATIONS_METADATA_KEY } from "./route-declarations";
 import { isTestFile, isTestQuery, TEST_FILE_DEMOTION } from "./test-files";
 
 export const SEMANTIC_INDEX_VERSION = "1.1.0";
@@ -2182,6 +2183,7 @@ function isNoisyMetadataKey(key: string): boolean {
     "parserVersion",
     "passId",
     "provenance",
+    ROUTE_DECLARATIONS_METADATA_KEY,
     "source",
     "static",
     "typeParameters",

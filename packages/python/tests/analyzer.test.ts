@@ -255,4 +255,20 @@ class Config:
     expect(debugAssign).toBeDefined();
     expect(debugAssign!.annotation).toBe("bool");
   });
+
+  it("keeps comments out of a parameter list", () => {
+    const project = analyzeSource("def run(\n    # which user\n    user: User,\n): pass\n");
+    expect(project.functions[0]?.parameters.map((parameter) => parameter.name)).toEqual(["user"]);
+  });
+
+  it("records subscripted bases without their type arguments", () => {
+    const project = analyzeSource("class Recipes(Repository[Recipe]): pass\n");
+    expect(project.classes[0]?.bases).toEqual(["Repository"]);
+  });
+
+  it("gives a lambda parameter a scope of its own", () => {
+    const project = analyzeSource("def run(user):\n    return lambda user: user\n");
+    const scopeIds = project.bindings.filter((binding) => binding.name === "user").map((binding) => binding.scopeId);
+    expect(new Set(scopeIds).size).toBe(2);
+  });
 });
