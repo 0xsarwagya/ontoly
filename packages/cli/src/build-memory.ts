@@ -20,7 +20,8 @@ const MAX_MACHINE_MEMORY_SHARE = 0.75;
 
 const HEAP_FLAG_PATTERN = /--max[-_]old[-_]space[-_]size/;
 const SIGNAL_EXIT_CODE_BASE = 128;
-const OUT_OF_MEMORY_EXIT_CODE = SIGNAL_EXIT_CODE_BASE + constants.signals.SIGABRT;
+// An abort exits with 134 on every platform, though Windows numbers SIGABRT differently.
+const OUT_OF_MEMORY_EXIT_CODE = 134;
 
 export interface BuildMemoryInput {
   readonly sourceBytes: number;

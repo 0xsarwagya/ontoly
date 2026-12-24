@@ -2,7 +2,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { chooseBuildMemory, formatHeapCommand, runWithHeap } from "../src/build-memory";
+import { chooseBuildMemory, formatHeapCommand, runWithHeap, type BuildProcessResult } from "../src/build-memory";
 
 const BYTES_PER_MB = 1024 * 1024;
 
@@ -50,14 +50,23 @@ describe("build with a larger heap", () => {
   it.each([
     ["success", "process.exit(0)", { kind: "exited", exitCode: 0 }],
     ["a failure", "process.exit(3)", { kind: "exited", exitCode: 3 }],
-    ["an interrupt", "process.kill(process.pid, 'SIGINT'); setInterval(() => {}, 1000)", { kind: "exited", exitCode: 130 }],
-    ["an out of memory abort", "process.kill(process.pid, 'SIGABRT'); setInterval(() => {}, 1000)", { kind: "out-of-memory" }],
+    ["an out of memory abort", "process.abort()", { kind: "out-of-memory" }],
     ["the heap size and arguments", "process.exit(process.execArgv.includes('--max-old-space-size=512') && process.argv[2] === 'build' ? 7 : 1)", { kind: "exited", exitCode: 7 }],
   ])("reports %s", async (_case, script, expected) => {
+    expect(await runScript(script)).toEqual(expected);
+  });
+
+  it.skipIf(process.platform === "win32")("reports an interrupt", async () => {
+    const script = "process.kill(process.pid, 'SIGINT'); setInterval(() => {}, 1000)";
+
+    expect(await runScript(script)).toEqual({ kind: "exited", exitCode: 130 });
+  });
+
+  async function runScript(script: string): Promise<BuildProcessResult> {
     const scriptPath = join(await mkdtemp(join(tmpdir(), "ontoly-heap-")), "cli.cjs");
     await writeFile(scriptPath, script, "utf8");
     vi.spyOn(process, "argv", "get").mockReturnValue([process.execPath, scriptPath]);
 
-    expect(await runWithHeap(512, ["build"])).toEqual(expected);
-  });
+    return runWithHeap(512, ["build"]);
+  }
 });
