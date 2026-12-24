@@ -9,6 +9,8 @@ import {
   createEdgeId,
   createNodeId,
   createSyntaxEvidence,
+  findCalledName,
+  type CallResolution,
   type CallSite,
   type EdgeEvidence,
   type JsonObject,
@@ -29,7 +31,8 @@ import {
   type RouteDeclaredFact,
   type SemanticFact,
 } from "@0xsarwagya/ontoly-semantic";
-import { GoResolver, type GoEntity } from "./resolution";
+import { createCallClassifier } from "./call-resolution";
+import { GoResolver } from "./resolution";
 import { readUnresolvedParts, separateUncertainRoutes } from "./route-identity";
 import {
   CHI_ROUTER,
@@ -464,18 +467,19 @@ function addGoRelationships(
   }
 
   const resolver = findResolver(project);
-  const methodKeys = new Set(project.methods.map((method) => packageKey(method.file, methodName(method))));
+  const classifyCall = createCallClassifier(project, resolver);
   const callSites: CallSite[] = [];
   for (const [index, call] of project.calls.entries()) {
     const callee = resolver.resolveCallee(index);
     // Interface methods have no body to point at, and which type implements them is not certain.
     const targetId = findFunctionDeclaration(callee)?.id;
-    if (isRepositoryCall(call, callee, methodKeys)) {
+    const resolution = classifyCall(index);
+    if (resolution) {
       callSites.push({
         file: call.file,
         line: call.span.startLine,
         callee: call.calleeName ?? call.expression,
-        isResolved: targetId !== undefined,
+        resolution,
       });
     }
     if (!targetId) continue;
@@ -560,25 +564,6 @@ function methodOwner(
   if (structId) return { id: structId, kind: "Struct" };
   const fileId = fileById.get(method.file)?.id;
   return fileId ? { id: fileId, kind: "File" } : undefined;
-}
-
-// Counts calls that resolve or that surely call repository code. A method called on a value of unknown type counts when
-// its package declares a method of that name.
-function isRepositoryCall(call: GoCall, callee: GoEntity, methodKeys: ReadonlySet<string>): boolean {
-  switch (callee.kind) {
-    case "function":
-    case "method":
-    case "interfaceMethod":
-    case "undecided":
-      return true;
-    // A function held in another package's variable: `pkg.Handler()`.
-    case "packageValue":
-      return call.receiverName !== undefined;
-    case "unknown":
-      return call.methodName !== undefined && methodKeys.has(packageKey(call.file, call.methodName));
-    default:
-      return false;
-  }
 }
 
 // --- Gin framework analyzer ---

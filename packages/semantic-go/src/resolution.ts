@@ -94,6 +94,22 @@ export class GoResolver {
     return this.resolve(this.#project.flow.calls[callIndex]?.callee ?? UNKNOWN_VALUE);
   }
 
+  /** Whether a call is made on what another repository's package gives, as in `exec.Command("ls").Run()`. */
+  startsOutside(callIndex: number): boolean {
+    let current = this.#project.flow.calls[callIndex]?.callee;
+    while (current !== undefined) {
+      const entity = this.resolve(current);
+      if (entity.kind === "package") return entity.target.kind === "external";
+      const isVariable = this.#project.flow.values[current]?.kind === "variable";
+      current = isVariable ? undefined : this.#findOperand(current);
+    }
+    return false;
+  }
+
+  hasDotImports(file: string): boolean {
+    return this.#packages.listDotImports(file).length > 0;
+  }
+
   resolve(valueId: GoValueId): GoEntity {
     // Operands go first, so a chain of a thousand calls does not nest as deep.
     const pending: GoValueId[] = [];

@@ -11,7 +11,14 @@ All notable Ontoly changes are tracked here.
   - Calls in package-level initializers are now recorded and belong to the file.
 - **Go routes include the prefix of their group.** Gin, Echo, Fiber and Chi routes had only the path of the last call, so `POST /api/hook` was in the graph as `POST /hook`, and routes with an empty path were missing. Prefixes now follow nested groups, mounts, fields, and groups passed to or returned from functions. When part of a path is only known at run time, `metadata.unresolvedPrefix` or `metadata.unresolvedSuffix` on the route names it. Route ids change with the path.
 - **Long call chains in Go no longer crash the build.** A chain of several thousand calls, or code nested as deep, as generators write it, overflowed the stack.
-- The Go semantic model is now `1.2.0` and the Go frontend cache `1.4.0`, so the first build after upgrading analyzes Go files again.
+- The Go semantic model is now `1.2.0` and the Go frontend cache `1.5.0`, so the first build after upgrading analyzes Go files again.
+- **Query results say when callers may be missing.** `ontoly query callers` printed a partial list, or "No callers found", without a word about calls that have no edge, and `ontoly impact` claimed 0.95 confidence on the same graph. `query callers`, `query dependents`, `query related`, `query impact`, `inspect`, `impact` and their MCP counterparts now report the unresolved calls named like the target, with up to 20 locations, source files before tests. An empty result says that it does not prove the function unused.
+  - JSON gains `unresolvedCalls` (`name`, `total`, `inTests`, `sites`, `warning`) for functions and methods; `impact` has it in `statistics`, with a `CAPABILITY_UNRESOLVED_CALLS` diagnostic. No existing field changed. Impact and call-hierarchy confidence is scaled by the estimated share of callers the graph holds.
+  - Dead-code results mark candidates that share a name with an unresolved call: `statistics.possiblyCalled` in `DeadCode`, `unresolvedCallCount` in MCP `FindDeadCode` and `FindUnusedFeature`.
+  - Frontends now also keep calls whose target is unknown when the repository declares the called name, as `callSites.possible` on the file's node. Calls that can be traced to a dependency or the standard library are left out, and coverage does not count `possible` calls.
+  - A Go import path ending in a major version, such as `github.com/acme/forge/v2`, is now read as package `forge` instead of `v2`.
+  - A TypeScript call that stops at a workspace package (`pkg:@scope/name`) counts as unresolved in coverage when the repository declares its name, so `Calls: TS/JS` can drop in monorepos.
+  - The TypeScript, Python and Go frontend caches are bumped, so the first build after upgrading analyzes source files again.
 
 ## 1.4.1
 

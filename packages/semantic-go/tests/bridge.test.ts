@@ -259,6 +259,81 @@ describe("Go call sites", () => {
       unresolved: [{ line: 13, callee: "store.Generated" }],
     });
   });
+
+  it("resolves calls on typed receivers, renamed packages and generics", () => {
+    const sources: Record<string, string> = {
+      "go.mod": "module example.com/shop\n\ngo 1.22\n",
+      "cmd/main.go": [
+        "package main",
+        "",
+        "import (",
+        "\t\"os/exec\"",
+        "\t\"example.com/shop/store\"",
+        "\t\"example.com/shop/go-util\"",
+        "\t\"example.org/forge/v2\"",
+        ")",
+        "",
+        "func main() {",
+        "\tshelf := store.Shelf{}",
+        "\tshelf.Restock()",
+        "\tshelf.Undeclared()",
+        "\texec.Command(\"ls\").Restock()",
+        "\tutil.Tidy()",
+        "\tstore.Load[int](1)",
+        "\tforge.Tidy()",
+        "\t_ = store.Restock[int](nil)",
+        "}",
+      ].join("\n"),
+      "store/store.go": "package store\n\ntype Shelf struct{}\n\nfunc (s Shelf) Restock() {}\n\nfunc Load[T any](value T) {}\n",
+      "go-util/util.go": "package util\n\nfunc Tidy() {}\n",
+    };
+    const project = analyzeGoProject({ root: "/test", files: Object.keys(sources).filter((file) => file.endsWith(".go")), sourceProvider: (file) => sources[file] });
+    const mainScript = generateGoCompilerArtifacts({ project }).symbols.find((symbol) => symbol.file === "cmd/main.go" && symbol.kind === "Script");
+
+    expect(mainScript?.metadata?.callSites).toEqual({
+      candidates: 3,
+      resolved: 3,
+      unresolved: [],
+    });
+  });
+
+  it("lists declared names called on unknown receivers and through dot imports as possible", () => {
+    const sources: Record<string, string> = {
+      "go.mod": "module example.com/shop\n\ngo 1.22\n",
+      "cmd/main.go": [
+        "package main",
+        "",
+        "import (",
+        "\t\"os/exec\"",
+        "\t. \"example.org/dsl\"",
+        "\t\"example.com/shop/store\"",
+        ")",
+        "",
+        "func main() {",
+        "\tfindShelf().Restock()",
+        "\tfindShelf().Undeclared()",
+        "\tTidy()",
+        "\texec.Command(\"ls\").Restock()",
+        "\tstore.Restock[int](nil)",
+        "\tstore.Hook()",
+        "\tstore.Tidy()",
+        "}",
+      ].join("\n"),
+      "store/store.go": "package store\n\ntype Shelf struct{}\n\nvar Hook = func() {}\n\nfunc (s Shelf) Restock() {}\n\nfunc Tidy() {}\n",
+    };
+    const project = analyzeGoProject({ root: "/test", files: Object.keys(sources).filter((file) => file.endsWith(".go")), sourceProvider: (file) => sources[file] });
+    const mainScript = generateGoCompilerArtifacts({ project }).symbols.find((symbol) => symbol.file === "cmd/main.go" && symbol.kind === "Script");
+
+    expect(mainScript?.metadata?.callSites).toEqual({
+      candidates: 2,
+      resolved: 1,
+      unresolved: [{ line: 15, callee: "store.Hook" }],
+      possible: [
+        { line: 10, callee: "findShelf().Restock" },
+        { line: 12, callee: "Tidy" },
+      ],
+    });
+  });
 });
 
 describe("Go framework detection", () => {
