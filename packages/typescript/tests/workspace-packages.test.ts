@@ -123,6 +123,7 @@ describe("workspace package entries", () => {
   it.each([
     ["an export pattern", ["src/forms/date.ts"], { exports: { "./*": "./dist/*.js" } }, "ui/forms/date", "src/forms/date.ts"],
     ["a deep import without exports", ["src/forms/index.ts"], {}, "ui/build/forms", "src/forms/index.ts"],
+    ["a deep import of a module format", ["src/mail/tls.ts"], {}, "ui/build/main/mail/tls", "src/mail/tls.ts"],
     ["index.js without an entry field", ["index.js"], {}, "ui", "index.js"],
     ["a module format directory", ["src/index.ts"], { main: "build/main/index.js" }, "ui", "src/index.ts"],
     [
@@ -155,6 +156,7 @@ describe("workspace package entries", () => {
     ["the index for a generated entry", ["src/index.ts"], { exports: "./generated/client/index.js" }, "ui"],
     ["a file outside the exported directory", ["src/button.ts"], { exports: { "./icons/*": "./dist/icons/*.js" } }, "ui/icons/button"],
     ["the package root for a subpath", ["src/index.ts"], { exports: { "./types": "./dist/types/index.js" } }, "ui/types"],
+    ["a file outside the directory a deep import names", ["src/date.ts"], {}, "ui/types/date"],
     ["an excluded subpath", ["src/internal/a.ts"], { exports: { "./*": "./dist/*.js", "./internal/*": null } }, "ui/internal/a"],
     [
       "one of several conditions that disagree",

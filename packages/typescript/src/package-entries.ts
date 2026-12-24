@@ -158,16 +158,23 @@ function findFirstSource(paths: readonly string[], isFile: boolean, findSource: 
 
 /** How many leading directories of a built file can be build output: `dist/cjs/a.js` is 1 or 2 deep. */
 function listOutputDepths(segments: readonly string[], subpath: string): readonly number[] {
-  const subpathSegments = splitPath(subpath);
+  const packageDirectories = listPackageDirectories(segments, subpath);
   const directories = segments.slice(0, -1);
   const firstSourceDirectory = directories.findIndex((directory, index) => {
     const isOutput = index === 0 && OUTPUT_DIRECTORIES.has(directory);
-    // A format directory the import names, such as `ui/types`, is part of the package.
-    const isFormat = FORMAT_DIRECTORIES.has(directory) && !subpathSegments.includes(directory);
+    const isFormat = FORMAT_DIRECTORIES.has(directory) && !packageDirectories.includes(directory);
     return !isOutput && !isFormat;
   });
   const maxDepth = firstSourceDirectory === -1 ? directories.length : firstSourceDirectory;
   return Array.from({ length: maxDepth }, (_, index) => index + 1);
+}
+
+// A format directory the import names, such as `ui/types`, is part of the package, unless it imports the build output.
+function listPackageDirectories(target: readonly string[], subpath: string): readonly string[] {
+  const subpathSegments = splitPath(subpath);
+  const [outputDirectory = ""] = subpathSegments;
+  const isBuildOutput = OUTPUT_DIRECTORIES.has(outputDirectory) && subpathSegments.join("/") === target.join("/");
+  return isBuildOutput ? [] : subpathSegments;
 }
 
 function splitPath(path: string): readonly string[] {
