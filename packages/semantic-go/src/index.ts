@@ -9,6 +9,8 @@ import {
   createEdgeId,
   createNodeId,
   createSyntaxEvidence,
+  findCalledName,
+  type CallResolution,
   type CallSite,
   type EdgeEvidence,
   type JsonObject,
@@ -444,12 +446,13 @@ function addGoRelationships(
   const callSites: CallSite[] = [];
   for (const call of project.calls) {
     const targetId = resolveCallTarget(call, declarations);
-    if (isRepositoryCall(call, declarations)) {
+    const resolution = classifyCall(call, declarations);
+    if (resolution) {
       callSites.push({
         file: call.file,
         line: call.span.startLine,
-        callee: call.calleeName ?? call.expression,
-        isResolved: targetId !== undefined,
+        callee: call.calleeName ?? genericCalleeName(call) ?? call.expression,
+        resolution,
       });
     }
     if (!targetId) continue;
@@ -506,6 +509,9 @@ interface GoDeclarationIndex {
   readonly importedPackagePaths: ReadonlyMap<string, string>;
   readonly declaredFunctionKeys: ReadonlySet<string>;
   readonly declaredMethodKeys: ReadonlySet<string>;
+  readonly functionNames: ReadonlySet<string>;
+  readonly methodNames: ReadonlySet<string>;
+  readonly dotImportFiles: ReadonlySet<string>;
   readonly modulePaths: readonly string[];
 }
 
@@ -527,6 +533,9 @@ function indexGoDeclarations(project: GoProject): GoDeclarationIndex {
     importedPackagePaths: new Map(project.imports.map((imp) => [`${imp.file}\0${importedPackageName(imp)}`, imp.path])),
     declaredFunctionKeys: new Set(project.functions.map((func) => packageKey(func.file, func.name))),
     declaredMethodKeys: new Set(project.methods.map((method) => packageKey(method.file, methodName(method)))),
+    functionNames: new Set(project.functions.map((func) => func.name)),
+    methodNames: new Set(project.methods.map(methodName)),
+    dotImportFiles: new Set(project.imports.filter((imp) => imp.alias === ".").map((imp) => imp.file)),
     modulePaths: project.modulePaths,
   };
 }
@@ -548,7 +557,8 @@ function methodName(method: GoMethod): string {
 }
 
 function importedPackageName(imp: GoImport): string {
-  const lastSegment = imp.path.slice(imp.path.lastIndexOf("/") + 1);
+  const unversionedPath = imp.path.replace(/\/v\d+$/, "");
+  const lastSegment = unversionedPath.slice(unversionedPath.lastIndexOf("/") + 1);
   return imp.alias ?? lastSegment.replace(/\.v\d+$/, "");
 }
 
@@ -572,6 +582,38 @@ function resolveCallTarget(call: GoCall, declarations: GoDeclarationIndex): stri
   return call.calleeName ? declarations.functionIds.get(packageKey(call.file, call.calleeName)) : undefined;
 }
 
+function classifyCall(call: GoCall, declarations: GoDeclarationIndex): CallResolution | undefined {
+  if (resolveCallTarget(call, declarations)) return "resolved";
+  if (isRepositoryCall(call, declarations)) return "unresolved";
+  return mayCallRepository(call, declarations) ? "possible" : undefined;
+}
+
+// A declared name called on something that does not start at an outside package: a value of unknown type, a package
+// whose name differs from its import path, a dot import, or a function with explicit type arguments.
+function mayCallRepository(call: GoCall, declarations: GoDeclarationIndex): boolean {
+  const genericName = genericCalleeName(call);
+  const callee = call.calleeName ?? genericName;
+  const calledName = callee && findCalledName(callee);
+  if (!callee || !calledName) return false;
+  // Methods need a receiver and take no type arguments, so `len(x)` or the conversion `List[int](x)` never means one.
+  const canBeMethod = callee !== calledName && genericName === undefined;
+  const isDeclared = declarations.functionNames.has(calledName) || (canBeMethod && declarations.methodNames.has(calledName));
+  if (!isDeclared) return false;
+  if (callee === calledName) return genericName !== undefined || declarations.dotImportFiles.has(call.file);
+  const root = /^[(*&]*(\w+)/.exec(callee)?.[1];
+  const importPath = declarations.importedPackagePaths.get(`${call.file}\0${root}`);
+  return importPath === undefined || isRepositoryImport(importPath, declarations);
+}
+
+// `store.Load` in `store.Load[int](1)`, for which the parser gives no callee name.
+function genericCalleeName(call: GoCall): string | undefined {
+  return call.calleeName === undefined ? /^([\w.]+)\[/.exec(call.expression)?.[1] : undefined;
+}
+
+function isRepositoryImport(importPath: string, declarations: GoDeclarationIndex): boolean {
+  return declarations.modulePaths.some((modulePath) => isWithinModule(importPath, modulePath));
+}
+
 // Counts calls that resolve, name a function or method declared in their package, or call a repository package.
 function isRepositoryCall(call: GoCall, declarations: GoDeclarationIndex): boolean {
   if (resolveCallTarget(call, declarations)) return true;
@@ -579,7 +621,7 @@ function isRepositoryCall(call: GoCall, declarations: GoDeclarationIndex): boole
     const importPath = declarations.importedPackagePaths.get(`${call.file}\0${call.receiverName}`);
     return importPath === undefined
       ? declarations.declaredMethodKeys.has(packageKey(call.file, call.methodName))
-      : declarations.modulePaths.some((modulePath) => isWithinModule(importPath, modulePath));
+      : isRepositoryImport(importPath, declarations);
   }
   return call.calleeName !== undefined && declarations.declaredFunctionKeys.has(packageKey(call.file, call.calleeName));
 }

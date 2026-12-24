@@ -854,7 +854,7 @@ function extractTypeParameters(node: SyntaxNode | null): string[] {
 }
 
 function walkForCalls(ctx: FileContext, node: SyntaxNode, ownerId: string): void {
-  if (node.type === "call_expression") {
+  if (node.type === "call_expression" || isGenericConversion(node)) {
     processCallExpression(ctx, node, ownerId);
   }
 
@@ -870,8 +870,13 @@ function walkForCalls(ctx: FileContext, node: SyntaxNode, ownerId: string): void
   }
 }
 
+// The grammar reads the call `load[int](1)` as a conversion to the type `load[int]`.
+function isGenericConversion(node: SyntaxNode): boolean {
+  return node.type === "type_conversion_expression" && node.childForFieldName("type")?.type === "generic_type";
+}
+
 function processCallExpression(ctx: FileContext, node: SyntaxNode, ownerId: string): void {
-  const funcNode = node.childForFieldName("function");
+  const funcNode = node.childForFieldName("function") ?? node.childForFieldName("type");
   if (!funcNode) return;
 
   let calleeName: string | undefined;
@@ -891,7 +896,7 @@ function processCallExpression(ctx: FileContext, node: SyntaxNode, ownerId: stri
   }
 
   const argList = node.childForFieldName("arguments");
-  const argumentCount = argList?.namedChildCount ?? 0;
+  const argumentCount = argList?.namedChildCount ?? (node.childForFieldName("operand") ? 1 : 0);
 
   const callId = createNodeId({
     type: "Function",

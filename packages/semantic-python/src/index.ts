@@ -378,15 +378,16 @@ function addPythonRelationships(
   }
 
   const callSites: CallSite[] = [];
-  const callResolver = new PythonCallResolver(resolver, types);
+  const callResolver = new PythonCallResolver(project, resolver, types);
   for (const call of project.calls) {
     const targetId = callResolver.callTargetId(call);
-    if (callResolver.isRepositoryCall(call)) {
+    const resolution = callResolver.classifyCall(call);
+    if (resolution) {
       callSites.push({
         file: call.file,
         line: call.span.startLine,
         callee: call.calleeName ?? call.expression,
-        isResolved: targetId !== undefined,
+        resolution,
       });
     }
     if (!targetId) continue;

@@ -106,6 +106,17 @@ def run(recipes: Recipes):
   });
 });
 
+describe("Python calls on a rebound name", () => {
+  it("are listed as unresolved calls on the file", () => {
+    const compiled = compileSources({
+      "main.py": "class Store:\n    def save(self): pass\ndef run(store: Store, stores):\n    for store in stores:\n        store.save()\n",
+    });
+    expect(compiled.symbolNamed("script:main.py:main.py")?.metadata?.callSites).toMatchObject({
+      unresolved: [{ line: 5, callee: "store.save" }],
+    });
+  });
+});
+
 describe("Python calls in generated code", () => {
   const DEPTH = 6_000;
   const CHAIN_STEPS = 3_000;

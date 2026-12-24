@@ -1,4 +1,6 @@
+import type { CallResolution } from "@0xsarwagya/ontoly-core";
 import type { PythonCall, PythonClass, PythonProject } from "@0xsarwagya/ontoly-python";
+import { PossibleCallFinder } from "./possible-calls";
 import { type PythonNameResolver } from "./resolution";
 import { type PythonType, type PythonTypeInference, type TypeCandidates } from "./type-inference";
 
@@ -11,8 +13,15 @@ const RECEIVER_ROOTS = new Set(["self", "cls"]);
 /** Decides which repository function or method a call reaches. */
 export class PythonCallResolver {
   private readonly callees = new Map<PythonCall, CalleeCandidates | undefined>();
+  private readonly possibleCalls: PossibleCallFinder;
 
-  constructor(private readonly names: PythonNameResolver, private readonly types: PythonTypeInference) {}
+  constructor(
+    project: PythonProject,
+    private readonly names: PythonNameResolver,
+    private readonly types: PythonTypeInference,
+  ) {
+    this.possibleCalls = new PossibleCallFinder(project);
+  }
 
   callTargetId(call: PythonCall): string | undefined {
     const callee = this.findCallee(call);
@@ -21,8 +30,14 @@ export class PythonCallResolver {
     return targetIds.size === 1 ? [...targetIds][0] : undefined;
   }
 
+  classifyCall(call: PythonCall): CallResolution | undefined {
+    if (this.callTargetId(call)) return "resolved";
+    if (this.isRepositoryCall(call)) return "unresolved";
+    return this.possibleCalls.mayCallRepository(call) ? "possible" : undefined;
+  }
+
   // True when the callee or its receiver is known to be from the repository, so a missing edge is a gap.
-  isRepositoryCall(call: PythonCall): boolean {
+  private isRepositoryCall(call: PythonCall): boolean {
     if (this.callTargetId(call)) return true;
     const callee = this.findCallee(call);
     if (!callee) return false;
