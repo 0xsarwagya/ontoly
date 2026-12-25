@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { generateArtifacts } from "./project";
 import { analyzeGoProject } from "@0xsarwagya/ontoly-go";
 import type { GoProject } from "@0xsarwagya/ontoly-go";
 import {
@@ -244,6 +245,7 @@ describe("Go call sites", () => {
         "func main() {",
         "\trun()",
         "\tstore.Open()",
+        "\tstore.Generated()",
         "\tfmt.Println(\"ok\")",
         "}",
       ].join("\n"),
@@ -253,13 +255,13 @@ describe("Go call sites", () => {
     const mainScript = generateGoCompilerArtifacts({ project }).symbols.find((symbol) => symbol.file === "cmd/main.go" && symbol.kind === "Script");
 
     expect(mainScript?.metadata?.callSites).toEqual({
-      candidates: 2,
-      resolved: 1,
-      unresolved: [{ line: 12, callee: "store.Open" }],
+      candidates: 3,
+      resolved: 2,
+      unresolved: [{ line: 13, callee: "store.Generated" }],
     });
   });
 
-  it("lists declared names called on unknown receivers, renamed packages and generics as possible", () => {
+  it("resolves calls on typed receivers, renamed packages and generics", () => {
     const sources: Record<string, string> = {
       "go.mod": "module example.com/shop\n\ngo 1.22\n",
       "cmd/main.go": [
@@ -290,15 +292,92 @@ describe("Go call sites", () => {
     const mainScript = generateGoCompilerArtifacts({ project }).symbols.find((symbol) => symbol.file === "cmd/main.go" && symbol.kind === "Script");
 
     expect(mainScript?.metadata?.callSites).toEqual({
-      candidates: 0,
-      resolved: 0,
+      candidates: 3,
+      resolved: 3,
       unresolved: [],
+    });
+  });
+
+  it("lists declared names called on unknown receivers and through dot imports as possible", () => {
+    const sources: Record<string, string> = {
+      "go.mod": "module example.com/shop\n\ngo 1.22\n",
+      "cmd/main.go": [
+        "package main",
+        "",
+        "import (",
+        "\t\"os/exec\"",
+        "\t. \"example.org/dsl\"",
+        "\t\"example.com/shop/store\"",
+        ")",
+        "",
+        "func main() {",
+        "\tfindShelf().Restock()",
+        "\tfindShelf().Undeclared()",
+        "\tTidy()",
+        "\texec.Command(\"ls\").Restock()",
+        "\tstore.Restock[int](nil)",
+        "\tstore.Hook()",
+        "\tstore.Tidy()",
+        "}",
+      ].join("\n"),
+      "store/store.go": "package store\n\ntype Shelf struct{}\n\nvar Hook = func() {}\n\nfunc (s Shelf) Restock() {}\n\nfunc Tidy() {}\n",
+    };
+    const project = analyzeGoProject({ root: "/test", files: Object.keys(sources).filter((file) => file.endsWith(".go")), sourceProvider: (file) => sources[file] });
+    const mainScript = generateGoCompilerArtifacts({ project }).symbols.find((symbol) => symbol.file === "cmd/main.go" && symbol.kind === "Script");
+
+    expect(mainScript?.metadata?.callSites).toEqual({
+      candidates: 2,
+      resolved: 1,
+      unresolved: [{ line: 15, callee: "store.Hook" }],
       possible: [
-        { line: 12, callee: "shelf.Restock" },
-        { line: 15, callee: "util.Tidy" },
-        { line: 16, callee: "store.Load" },
+        { line: 10, callee: "findShelf().Restock" },
+        { line: 12, callee: "Tidy" },
       ],
     });
+  });
+
+  it.each([
+    ["io.Closer", "Close()"],
+    ["http.Handler", "ServeHTTP(nil, nil)"],
+    ["sort.Interface", "Swap(0, 1)"],
+    ["error", "Error()"],
+    ["struct{ Run func() }", "Run()"],
+  ])("lists a declared name called on a value of type %s as possible", (type, call) => {
+    const method = call.slice(0, call.indexOf("("));
+    const artifacts = generateArtifacts({
+      "own/own.go": `package own\n\ntype Own struct{}\n\nfunc (Own) ${method}() {}\n`,
+      "use/use.go": `package use\n\nimport (\n"io"\n"net/http"\n"sort"\n)\n\nfunc use(it ${type}) { it.${call} }\n`,
+    });
+    const callSites = artifacts.symbols.find((symbol) => symbol.file === "use/use.go" && symbol.kind === "Script")?.metadata?.callSites;
+
+    expect(callSites).toEqual({ candidates: 0, resolved: 0, unresolved: [], possible: [{ line: 9, callee: `it.${method}` }] });
+  });
+
+  it.each([
+    ["a map", "it map[string]orm.Record", `it["a"].Save`],
+    ["a list", "it []orm.Record", "it[0].Save"],
+    ["a list in a field", "it struct{ rows []orm.Record }", "it.rows[0].Save"],
+  ])("lists a method called on an element of %s as possible", (_, parameter, callee) => {
+    const artifacts = generateArtifacts({
+      "own/own.go": "package own\n\ntype Own struct{}\n\nfunc (Own) Save() {}\n",
+      "use/use.go": `package use\n\nimport "github.com/x/orm"\n\nfunc use(${parameter}) { ${callee}() }\n`,
+    });
+    const callSites = artifacts.symbols.find((symbol) => symbol.file === "use/use.go" && symbol.kind === "Script")?.metadata?.callSites;
+
+    expect(callSites).toMatchObject({ possible: [{ line: 5, callee }] });
+  });
+
+  it.each([
+    ["itself", "var root = root.Child()"],
+    ["another that is made from it", "var root = other\nvar other = root"],
+  ])("ends for a variable made from %s", (_, declarations) => {
+    const artifacts = generateArtifacts({
+      "a.go": `package a\n\n${declarations}\n\nfunc use() { root.Run() }\n`,
+      "b/b.go": "package b\n\ntype T struct{}\n\nfunc (T) Run() {}\n",
+    });
+    const callSites = artifacts.symbols.find((symbol) => symbol.file === "a.go" && symbol.kind === "Script")?.metadata?.callSites;
+
+    expect(callSites).toMatchObject({ possible: [{ callee: "root.Run" }] });
   });
 });
 

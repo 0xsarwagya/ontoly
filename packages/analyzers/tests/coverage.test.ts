@@ -118,6 +118,17 @@ describe("route declaration coverage", () => {
   });
 });
 
+it("counts registrations without a known path as missed routes", () => {
+  const graph = graphFrom({
+    nodes: [node("mod:routes.go", "Module", "routes.go", { language: "go", routeDeclarations: { declared: 2, missing: [{ line: 7, declaration: "r.GET" }, { line: 9, declaration: "r.GET" }] } })],
+    edges: [],
+  });
+
+  const routes = analyzeSemanticCoverage(graph).metrics.find((metric) => metric.id === "routes");
+
+  expect(routes).toMatchObject({ total: 2, covered: 0, missingEntities: ["routes.go:7 r.GET", "routes.go:9 r.GET"] });
+});
+
 function graphFrom(input: {
   readonly nodes: readonly SoftwareGraphNode[];
   readonly edges: readonly SoftwareGraphEdge[];
