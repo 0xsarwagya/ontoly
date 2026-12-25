@@ -168,6 +168,27 @@ describe.skipIf(!existsSync(CLI))("a build on a small machine", () => {
     expect(status).toBe(0);
   }, CLI_TIMEOUT_MS);
 
+  it("succeeds when Node's watch mode uses the channel to the build process", () => {
+    const env = { WATCH_REPORT_DEPENDENCIES: "1" };
+
+    expect(runBuild({ cwd: createRepository(), machineMb: SMALL_MACHINE_MB, env }, ["."]).status).toBe(0);
+  }, CLI_TIMEOUT_MS);
+
+  it("succeeds when a preloaded module sends and awaits messages in the build process", () => {
+    const cwd = createRepository({
+      "preload.cjs": "if (process.send) { process.send({ kind: 'out-of-memory' }); process.on('message', () => {}); }\n",
+    });
+
+    expect(runBuild({ cwd, machineMb: SMALL_MACHINE_MB, env: { NODE_OPTIONS: "--require ./preload.cjs" } }, ["."]).status).toBe(0);
+  }, CLI_TIMEOUT_MS);
+
+  it("reports a build process that cannot start", () => {
+    const cwd = createRepository({ "preload.cjs": "process.execPath = '/missing/node';\n" });
+    const { stderr } = runBuild({ cwd, machineMb: SMALL_MACHINE_MB, env: { NODE_OPTIONS: "--require ./preload.cjs" } }, ["."]);
+
+    expect(/ONTOLY\d+|Unhandled/.exec(stderr)?.[0]).toBe("ONTOLY0000");
+  }, CLI_TIMEOUT_MS);
+
   it("asks for the folder once", () => {
     const cwd = createRepository({ "src/large.ts": createLargeSource() });
     const { stdout } = runBuild({ cwd, machineMb: LARGE_MACHINE_MB, env: { TEST_TERMINAL: "1" } }, []);

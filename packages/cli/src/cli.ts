@@ -526,19 +526,30 @@ async function buildRepositoryInProcess(heapLimitMb: number, repository: Reposit
     task: repository,
   });
 
-  if (result.kind !== "exited") {
-    const limit = `a heap limit of ${heapLimitMb} MB, the most it uses on this machine`;
-    throw new OntolyCliError({
-      code: "ONTOLY4003",
-      message: result.kind === "aborted"
-        ? `Node.js aborted the build, usually because it ran out of memory. It had ${limit}. The output above names the cause.`
-        : `The build ran out of memory with ${limit}.`,
-      suggestion: "Skip directories with `exclude` in ontoly.config.ts, or build on a machine with more memory.",
-      docs: "docs/troubleshooting.md#a-build-runs-out-of-memory",
-    });
-  }
+  const limit = `a heap limit of ${heapLimitMb} MB, the most it uses on this machine`;
 
-  process.exitCode = result.exitCode;
+  switch (result.kind) {
+    case "exited":
+      process.exitCode = result.exitCode;
+      return;
+
+    case "out-of-memory":
+      throw createOutOfMemoryError(`The build ran out of memory with ${limit}.`);
+
+    case "aborted":
+      throw createOutOfMemoryError(
+        `Node.js aborted the build, usually because it ran out of memory. It had ${limit}. The output above names the cause.`,
+      );
+  }
+}
+
+function createOutOfMemoryError(message: string): OntolyCliError {
+  return new OntolyCliError({
+    code: "ONTOLY4003",
+    message,
+    suggestion: "Skip directories with `exclude` in ontoly.config.ts, or build on a machine with more memory.",
+    docs: "docs/troubleshooting.md#a-build-runs-out-of-memory",
+  });
 }
 
 async function buildRepository(cli: ParsedCli, repository: RepositoryLocation): Promise<void> {

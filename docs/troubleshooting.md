@@ -71,6 +71,10 @@ export default {
 };
 ```
 
+Node.js sometimes aborts a build before Ontoly can stop it. That also gives
+`ONTOLY4003`, with Node's own output above it. The cause is usually a lack of
+memory; the `FATAL ERROR` line in that output says so when it is.
+
 To set the limit yourself, in MB, use Node's own option. Ontoly then leaves it
 as it is:
 

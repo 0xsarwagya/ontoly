@@ -22,7 +22,7 @@ export interface HeapInput {
   readonly nodeArguments: string;
 }
 
-export type BuildThreadResult =
+type BuildThreadResult =
   | { readonly kind: "exited"; readonly exitCode: number }
   | { readonly kind: "out-of-memory" };
 
@@ -32,13 +32,19 @@ export type BuildProcessResult = BuildThreadResult | { readonly kind: "aborted" 
 /** An `Error` loses its message on the way between processes, so its parts are sent. Any other thrown value is text. */
 type SentError = string | { readonly message: string; readonly stack: string; readonly code?: string | number | undefined };
 
-export type BuildReport = BuildThreadResult | { readonly kind: "failed"; readonly error: SentError };
+type BuildReport = BuildThreadResult | { readonly kind: "failed"; readonly error: SentError };
 
 export interface BuildRequest<Task> {
   readonly cliUrl: string;
   readonly cliArguments: readonly string[];
   readonly heapLimitMb: number;
   readonly task: Task;
+}
+
+/** Node's watch mode and preloaded modules use the same channel, so each message is under a key only Ontoly uses. */
+interface BuildMessage {
+  readonly ontolyBuildRequest?: BuildRequest<unknown>;
+  readonly ontolyBuildReport?: BuildReport;
 }
 
 interface BuildThreadData<Task> {
@@ -70,10 +76,12 @@ export async function runBuildProcess<Task>(request: BuildRequest<Task>): Promis
     stdio: ["ignore", "inherit", "inherit", "ipc"],
   });
   let report: BuildReport | undefined;
-  buildProcess.once("message", (message: BuildReport) => {
-    report = message;
+  buildProcess.on("message", (message: BuildMessage | null) => {
+    report = message?.ontolyBuildReport ?? report;
   });
-  buildProcess.send(request);
+  const message: BuildMessage = { ontolyBuildRequest: request };
+  // Without a callback, a process that did not start raises a second `error` event, which nothing listens for.
+  buildProcess.send(message, () => {});
 
   // A report can arrive after the exit, but not after the channel closes.
   const [[exitCode, signal]] = await Promise.all([once(buildProcess, "exit"), once(buildProcess, "disconnect")]);
@@ -90,7 +98,33 @@ export async function runBuildProcess<Task>(request: BuildRequest<Task>): Promis
   throw new Error(`The build process ended with ${signal ?? `exit code ${exitCode}`}.`);
 }
 
-export function describeError(error: unknown): SentError {
+/** Runs the build that the CLI asks this process for, and reports how it ended. */
+export function serveBuildRequest(): void {
+  const receiveMessage = (message: BuildMessage | null): void => {
+    if (message?.ontolyBuildRequest) {
+      process.off("message", receiveMessage);
+      void reportBuild(message.ontolyBuildRequest);
+    }
+  };
+  process.once("disconnect", endWithCli);
+  process.on("message", receiveMessage);
+}
+
+async function reportBuild(request: BuildRequest<unknown>): Promise<void> {
+  const report = await runBuildThread(request).catch((error: unknown): BuildReport => ({ kind: "failed", error: describeError(error) }));
+  const message: BuildMessage = { ontolyBuildReport: report };
+  process.send?.(message, () => {
+    process.off("disconnect", endWithCli);
+    process.disconnect();
+  });
+}
+
+// Reaches a CLI that was killed too, and does not wait for the thread to reach a point where it can stop.
+function endWithCli(): void {
+  process.kill(process.pid, "SIGKILL");
+}
+
+function describeError(error: unknown): SentError {
   if (!(error instanceof Error)) {
     return String(error);
   }
@@ -107,7 +141,7 @@ function receiveError(error: SentError): unknown {
 }
 
 /** Runs the CLI in a thread with its own heap limit, which a running process cannot raise for itself. */
-export function runBuildThread<Task>(
+function runBuildThread<Task>(
   { cliUrl, cliArguments, heapLimitMb, task }: BuildRequest<Task>,
 ): Promise<BuildThreadResult> {
   const data: BuildThreadData<Task> = { kind: BUILD_THREAD_KIND, task };
