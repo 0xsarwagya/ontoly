@@ -46,6 +46,6 @@ function writeWholePath(fact: RouteDeclaredFact): string {
   return writePath({ text: fact.path, ...readUnresolvedParts(fact) });
 }
 
-function isRoute(fact: SemanticFact): fact is RouteDeclaredFact {
+export function isRoute(fact: SemanticFact): fact is RouteDeclaredFact {
   return fact.kind === "RouteDeclared";
 }

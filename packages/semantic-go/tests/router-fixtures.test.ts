@@ -1,3 +1,4 @@
+import { readRouteDeclarationSummary } from "@0xsarwagya/ontoly-core";
 import { expect, it } from "vitest";
 import { generateArtifacts } from "./project";
 import { ROUTER_FIXTURES } from "./router-fixtures";
@@ -16,8 +17,8 @@ function describeRoutes(source: string): readonly string[] {
       ...(unresolvedSuffix === undefined ? [] : [`before ${unresolvedSuffix}`]),
     ].join(" ");
   });
-  const missed = symbols.flatMap((symbol) => (symbol.metadata?.unresolvedRoutes as readonly number[] | undefined) ?? []);
-  return [...routes, ...missed.map((line) => `missed on line ${line}`)];
+  const missed = symbols.flatMap((symbol) => readRouteDeclarationSummary(symbol.metadata)?.missing ?? []);
+  return [...routes, ...missed.map(({ line }) => `missed on line ${line}`)];
 }
 
 it("lists the same routes for every router and wrapper fixture", () => {

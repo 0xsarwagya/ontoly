@@ -1,8 +1,6 @@
 import { compareCodeUnits, type JsonObject } from "./index";
 
 export const CALL_SITES_METADATA_KEY = "callSites";
-/** Lines of a file that register a route whose path is only known at run time. */
-export const UNRESOLVED_ROUTES_METADATA_KEY = "unresolvedRoutes";
 
 const MAX_POSSIBLE_CALLEE_LENGTH = 80;
 const MAX_CALLED_NAME_LENGTH = 200;

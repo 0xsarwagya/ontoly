@@ -92,15 +92,41 @@ describe("call resolution coverage", () => {
   });
 });
 
+describe("route declaration coverage", () => {
+  const graph = graphFrom({
+    nodes: [
+      node("script:app.py", "Script", "app.py", {
+        routeDeclarations: { declared: 2, missing: [{ line: 9, declaration: "@router.get" }] },
+      }),
+      node("class:app.py:Users", "Class", "Users"),
+      node("method:app.py:Users.list", "Method", "Users.list"),
+      node("route:GET:/users", "Route", "GET:/users", { method: "GET", path: "/users" }),
+    ],
+    edges: [
+      edge("MOUNTS", "class:app.py:Users", "route:GET:/users"),
+      edge("HANDLES", "route:GET:/users", "method:app.py:Users.list"),
+    ],
+  });
+  const routes = analyzeSemanticCoverage(graph).metrics.find((metric) => metric.id === "routes");
+
+  it("lowers the figure for a declared route that is not in the graph", () => {
+    expect(routes?.coverage).toBe(50);
+  });
+
+  it("lists the missed declaration as file:line decorator", () => {
+    expect(routes?.missingEntities).toEqual(["app.py:9 @router.get"]);
+  });
+});
+
 it("counts registrations without a known path as missed routes", () => {
   const graph = graphFrom({
-    nodes: [node("mod:routes.go", "Module", "routes.go", { language: "go", unresolvedRoutes: [7, 9] })],
+    nodes: [node("mod:routes.go", "Module", "routes.go", { language: "go", routeDeclarations: { declared: 2, missing: [{ line: 7, declaration: "r.GET" }, { line: 9, declaration: "r.GET" }] } })],
     edges: [],
   });
 
   const routes = analyzeSemanticCoverage(graph).metrics.find((metric) => metric.id === "routes");
 
-  expect(routes).toMatchObject({ total: 2, covered: 0, missingEntities: ["routes.go:7", "routes.go:9"] });
+  expect(routes).toMatchObject({ total: 2, covered: 0, missingEntities: ["routes.go:7 r.GET", "routes.go:9 r.GET"] });
 });
 
 function graphFrom(input: {

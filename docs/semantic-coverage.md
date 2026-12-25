@@ -58,7 +58,7 @@ The command writes:
 - Packages
 - Services
 - Controllers
-- Routes: routes with a handler and a controller or module. Go registrations whose whole path is only known at run time make no route; they count as missed and are listed as `file:line`.
+- Routes: `Route` nodes with a handler and a mounting edge, out of all `Route` nodes plus the route declarations in FastAPI and Go source that got no node; each missed declaration is listed as `file:line declaration`, such as `app.py:9 @router.get` or `routes.go:12 router.GET`, and `metadata.declaredInSource` gives the number of FastAPI and Go declarations. A Go registration is missed when its whole path is only known at run time.
 - Dependency Injection
 - Calls: TS/JS, Calls: Python, Calls: Go: resolved call sites out of those whose callee is rooted at `this`/`super` or `self`/`cls`, or is named from a declaration or import in the repository (for Go, a function or method of a package under a `go.mod` module path, or a method of an interface declared in one); calls to built-ins, globals, third-party packages, passed-in callables and constructors are left out, and up to 20 unresolved sites are listed as `file:line callee`. A TypeScript call that stops at a workspace package counts as unresolved when the repository declares its name.
 - Configuration

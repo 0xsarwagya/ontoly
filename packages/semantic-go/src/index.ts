@@ -10,7 +10,6 @@ import {
   createNodeId,
   createSyntaxEvidence,
   findCalledName,
-  UNRESOLVED_ROUTES_METADATA_KEY,
   type CallResolution,
   type CallSite,
   type EdgeEvidence,
@@ -35,7 +34,8 @@ import {
 } from "@0xsarwagya/ontoly-semantic";
 import { createCallClassifier } from "./call-resolution";
 import { GoResolver } from "./resolution";
-import { readUnresolvedParts, splitUnknownRoutes } from "./route-identity";
+import { addRouteDeclarationSummaries } from "./route-declarations";
+import { isRoute, readUnresolvedParts, splitUnknownRoutes } from "./route-identity";
 import {
   CHI_ROUTER,
   ECHO_ROUTER,
@@ -113,7 +113,7 @@ export function generateGoCompilerArtifacts(
   addGoSymbols(input.project, symbols);
   addGoRelationships(input.project, symbols, relationships);
   addGoRoutes(input.project, facts, symbols, relationships);
-  addUnresolvedRoutes(input.project, unknownRoutes, symbols);
+  addRouteDeclarationSummaries(input.project, facts.filter(isRoute), unknownRoutes, symbols);
 
   return {
     symbols: [...symbols.values()].sort((a, b) => compareCodeUnits(a.id, b.id)),
@@ -141,7 +141,7 @@ function addGoRoutes(
   relationships: Map<string, CompilerRelationship>,
 ): void {
   const fileIds = new Map(project.files.map((file) => [file.file, file.id] as const));
-  const routeFacts = facts.filter((fact): fact is RouteDeclaredFact => fact.kind === "RouteDeclared");
+  const routeFacts = facts.filter(isRoute);
 
   for (const fact of routeFacts) {
     const moduleId = fileIds.get(fact.file);
@@ -149,21 +149,6 @@ function addGoRoutes(
       addRouteFact(fact, { moduleId, language: "go", provenance: provenance() }, symbols, relationships);
       markUnresolvedParts(fact, symbols);
     }
-  }
-}
-
-// Registrations whose path is only known at run time make no route; `ontoly coverage` counts them as missed.
-function addUnresolvedRoutes(
-  project: GoProject,
-  unknownRoutes: readonly RouteDeclaredFact[],
-  symbols: Map<string, CompilerSymbol>,
-): void {
-  for (const { id, file } of project.files) {
-    const symbol = symbols.get(id);
-    const lines = unknownRoutes.filter((fact) => fact.file === file).map((fact) => fact.span?.startLine ?? 0);
-    if (!symbol || lines.length === 0) continue;
-    const unresolvedRoutes = [...new Set(lines)].sort((left, right) => left - right);
-    symbols.set(id, { ...symbol, metadata: { ...symbol.metadata, [UNRESOLVED_ROUTES_METADATA_KEY]: unresolvedRoutes } });
   }
 }
 
@@ -1238,7 +1223,9 @@ function goRouteFact(
     span: call.span,
     metadata: {
       goFramework: framework.name,
-      ...(isUnknownRoute(fullPath, path) ? { isPathUnknown: true } : {}),
+      ...(isUnknownRoute(fullPath, path)
+        ? { isPathUnknown: true, registeredWith: call.calleeName ?? `….${call.methodName}` }
+        : {}),
       ...(fullPath.unresolvedPrefix === undefined ? {} : { unresolvedPrefix: fullPath.unresolvedPrefix }),
       ...(fullPath.unresolvedSuffix === undefined ? {} : { unresolvedSuffix: fullPath.unresolvedSuffix }),
     },

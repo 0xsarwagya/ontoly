@@ -5,7 +5,7 @@ import type {
   SoftwareGraphEdge,
   SoftwareGraphNode,
 } from "@0xsarwagya/ontoly-core";
-import { CALL_SITES_METADATA_KEY, compareCodeUnits, UNRESOLVED_ROUTES_METADATA_KEY } from "@0xsarwagya/ontoly-core";
+import { CALL_SITES_METADATA_KEY, compareCodeUnits, ROUTE_DECLARATIONS_METADATA_KEY } from "@0xsarwagya/ontoly-core";
 import { findUnresolvedCallsTo, indexUnresolvedCalls, type UnresolvedCall } from "./unresolved-calls";
 
 export {
@@ -1317,7 +1317,7 @@ function metadataSearchText(value: unknown): string {
 
   if (typeof value === "object") {
     return Object.entries(value as Record<string, unknown>)
-      .filter(([key]) => key !== CALL_SITES_METADATA_KEY && key !== UNRESOLVED_ROUTES_METADATA_KEY)
+      .filter(([key]) => key !== CALL_SITES_METADATA_KEY && key !== ROUTE_DECLARATIONS_METADATA_KEY)
       .map(([key, entry]) => `${key} ${metadataSearchText(entry)}`)
       .join(" ");
   }
