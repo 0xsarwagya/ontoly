@@ -179,6 +179,13 @@ describe("workspace package entries", () => {
       "src/real.ts",
     ],
     [
+      "a source condition beside a declaration file without a source",
+      ["src/index.ts", "src/real.ts"],
+      { exports: { source: { types: "./types/x.d.ts", default: "./src/real.ts" }, default: "./dist/index.js" } },
+      "ui",
+      "src/real.ts",
+    ],
+    [
       "the list a source condition holds",
       ["src/index.ts", "src/real.ts"],
       { exports: { source: ["./src/real.ts"], default: "./dist/index.js" } },
@@ -295,6 +302,7 @@ describe("workspace members", () => {
     ],
     ["an excluded directory itself", "packages/a/test", "express", { "package.json": { workspaces: ["packages/**", "!**/test/**"] } }],
     ["an exclusion it cannot read", "packages/ui", "ui", { "package.json": { workspaces: ["packages/*", "!packages/@(ui|x)"] } }],
+    ["an exclusion with a quoted #", "packages/old #1", "ui", { "pnpm-workspace.yaml": "packages:\n  - packages/*\n  - '!packages/old #1' # old\n" }],
     ["an exclusion with nested braces", "packages/ui", "ui", { "package.json": { workspaces: ["packages/*", "!packages/{ui,{a,b}}"] } }],
     ["a name two members share", "packages/ui", "ui", { "package.json": ROOT_MANIFEST, "packages/app/package.json": { name: "ui" } }],
   ])("never include %s", (_case, directory, name, manifests) => {
@@ -309,6 +317,8 @@ describe("workspace members", () => {
     ["resolutions", { "package.json": { ...ROOT_MANIFEST, resolutions: { "**/ui": "1.0.0" } } }],
     ["an override of one version", { "package.json": { ...ROOT_MANIFEST, pnpm: { overrides: { "app@2>ui@>=2.0.0": "1.0.0" } } } }],
     ["pnpm-workspace.yaml", { "pnpm-workspace.yaml": "packages:\n  - packages/*\noverrides:\n  'ui@>=1 <3': link:./vendor/ui\n" }],
+    ["an override with an absolute path", { "package.json": { ...ROOT_MANIFEST, overrides: { ui: "file:/packages/ui" } } }],
+    ["an override with a file URL", { "package.json": { ...ROOT_MANIFEST, overrides: { ui: "file:///packages/ui" } } }],
     ["an override of a bounded version", { "package.json": { ...ROOT_MANIFEST, pnpm: { overrides: { "ui@<3 >1": "1.0.0" } } } }],
     ["an inline pnpm-workspace.yaml map", { "pnpm-workspace.yaml": "packages: [packages/*]\noverrides: { x: 1.0.0, 'ui': 1.0.0 }\n" }],
   ])("give way to another package named in %s", (_case, manifests) => {

@@ -48,21 +48,26 @@ export function findPackageEntry(
 function listTargetSources(target: EntryTarget, subpath: string, findSource: FindSource): readonly (readonly string[])[] {
   if (typeof target === "string") {
     const sources = isCode(target) ? findTargetSources(target, subpath, findSource) : [];
-    // A bundled declaration file often has no source of its own.
-    const canBeIgnored = !isCode(target) || (sources.length === 0 && DECLARATION_PATTERN.test(target));
-    return canBeIgnored ? [] : [sources];
+    return !isCode(target) || isBundledDeclaration(target, sources) ? [] : [sources];
   }
 
   const declaredSources = target
     .filter(({ condition }) => condition === SOURCE_CONDITION)
     .flatMap((branch) => listTargetPaths(branch.target))
     .filter(isCode)
-    .map((path) => findExactSources(path, findSource));
+    .map((path) => ({ path, sources: findExactSources(path, findSource) }))
+    .filter(({ path, sources }) => !isBundledDeclaration(path, sources))
+    .map(({ sources }) => sources);
   return declaredSources.some((sources) => sources.length > 0)
     ? declaredSources
     : target
       .filter(({ condition }) => condition !== SOURCE_CONDITION)
       .flatMap((branch) => listTargetSources(branch.target, subpath, findSource));
+}
+
+/** A bundled declaration file often has no source of its own, which says nothing about the entry. */
+function isBundledDeclaration(path: string, sources: readonly string[]): boolean {
+  return sources.length === 0 && DECLARATION_PATTERN.test(path);
 }
 
 function listTargetPaths(target: EntryTarget): readonly string[] {

@@ -89,7 +89,8 @@ function listPnpmPatterns(yaml: string): readonly string[] {
 function readYamlSection(yaml: string, key: string): string {
   const start = new RegExp(`^(['"]?)${key}\\1[ \\t]*:`, "m").exec(yaml);
   const [section = ""] = start ? yaml.slice(start.index + start[0].length).split(/\r?\n(?=[^\s#-])/) : [];
-  return section.replace(/(^|[ \t])#.*$/gm, "$1");
+  // Drops comments, but not a # inside quotes.
+  return section.replace(/("[^"\n]*"|'[^'\n]*')|(^|[ \t])#.*$/gm, "$1$2");
 }
 
 function parseYamlText(item: string): string {

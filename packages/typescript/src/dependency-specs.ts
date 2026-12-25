@@ -1,5 +1,5 @@
 import { normalizePath } from "@0xsarwagya/ontoly-core";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import ts from "typescript";
 
 const LOCAL_PATH_PATTERN = /^(?:(?:file|link|portal):|workspace:(?=\.))(.*)$/;
@@ -29,7 +29,7 @@ export function isSatisfiedBy({ spec, directory }: DependencySpec, candidate: De
   const path = LOCAL_PATH_PATTERN.exec(spec)?.[1];
 
   if (path !== undefined) {
-    return normalizePath(join(directory, path, ".")).replace(/\/$/, "") === candidate.directory;
+    return !isAbsolute(path) && normalizePath(join(directory, path, ".")).replace(/\/$/, "") === candidate.directory;
   }
 
   const workspaceSpec = WORKSPACE_PATTERN.exec(spec);
