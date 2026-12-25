@@ -748,7 +748,7 @@ function createAnalysisProgram(
   workspacePackages: WorkspacePackages,
 ): ts.Program {
   if (input.host || input.incremental === false) {
-    const host = input.host ?? ts.createCompilerHost(compilerOptions);
+    const host = input.host ?? rootHostAt(root, ts.createCompilerHost(compilerOptions));
     return ts.createProgram(files, compilerOptions, resolveWorkspaceImports(root, host, compilerOptions, workspacePackages));
   }
 
@@ -756,7 +756,7 @@ function createAnalysisProgram(
   const oldProgram = incrementalPrograms.get(key);
   const host = resolveWorkspaceImports(
     root,
-    ts.createIncrementalCompilerHost(compilerOptions),
+    rootHostAt(root, ts.createIncrementalCompilerHost(compilerOptions)),
     compilerOptions,
     workspacePackages,
   );
@@ -768,6 +768,11 @@ function createAnalysisProgram(
   );
   rememberIncrementalProgram(key, builder);
   return builder.getProgram();
+}
+
+/** TypeScript looks for `@types` from the host's current directory, which is the folder Ontoly was started in. */
+function rootHostAt(root: string, host: ts.CompilerHost): ts.CompilerHost {
+  return { ...host, getCurrentDirectory: () => root };
 }
 
 /** Lets the checker follow imports of workspace packages to their source, which TypeScript only does once they are built. */

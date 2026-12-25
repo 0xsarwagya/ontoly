@@ -148,7 +148,7 @@ import {
   type SkillValidationReport,
 } from "./skills";
 import { checkInstallDrift } from "./install-drift";
-import { findHeapLimit, readBuildThreadTask, runBuildThread } from "./build-memory";
+import { findHeapLimit, readBuildThreadTask, runBuildProcess } from "./build-memory";
 import { createOntolyOutputBundle, type OntolyOutputBundle } from "./output";
 
 interface ParsedCli {
@@ -511,15 +511,20 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
     if (heapLimitMb === undefined) {
       await buildRepository(cli, repository);
     } else {
-      await buildRepositoryInThread(heapLimitMb, repository);
+      await buildRepositoryInProcess(heapLimitMb, repository);
     }
   } finally {
     await cleanup();
   }
 }
 
-async function buildRepositoryInThread(heapLimitMb: number, repository: RepositoryLocation): Promise<void> {
-  const result = await runBuildThread(import.meta.url, heapLimitMb, repository);
+async function buildRepositoryInProcess(heapLimitMb: number, repository: RepositoryLocation): Promise<void> {
+  const result = await runBuildProcess({
+    cliUrl: import.meta.url,
+    cliArguments: process.argv.slice(2),
+    heapLimitMb,
+    task: repository,
+  });
 
   if (result.kind === "out-of-memory") {
     throw new OntolyCliError({
@@ -2519,7 +2524,13 @@ async function loadPersistedGraph(
 }
 
 function isSoftwareGraph(value: unknown): value is SoftwareGraph {
-  return isJsonObject(value) && isJsonObject(value.repository) && Array.isArray(value.nodes) && Array.isArray(value.edges);
+  return isJsonObject(value)
+    && isJsonObject(value.repository)
+    && isJsonObject(value.metadata)
+    && isJsonObject(value.indexes)
+    && Array.isArray(value.nodes)
+    && Array.isArray(value.edges)
+    && Array.isArray(value.diagnostics);
 }
 
 function buildCommandFor(cli: ParsedCli, root: string): string {

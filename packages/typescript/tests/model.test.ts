@@ -241,6 +241,20 @@ describe("typescript call sites", () => {
   });
 });
 
+describe("typescript type packages", () => {
+  it("come from the project, not from the folder Ontoly runs in", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ontoly-type-packages-"));
+    await mkdir(join(root, "node_modules/@types/courier"), { recursive: true });
+    await writeFile(join(root, "node_modules/@types/courier/index.d.ts"), "declare function ship(parcel: string): void;\n");
+    await writeFile(join(root, "depot.ts"), "export class Depot { ship(): void {} }\n");
+    await writeFile(join(root, "order.js"), "ship('parcel');\n");
+    const project = analyzeTypeScriptProject({ root, files: ["depot.ts", "order.js"] });
+    const order = project.symbols.find((symbol) => symbol.kind === "Module" && symbol.file === "order.js");
+
+    expect(order?.metadata?.callSites).toBeUndefined();
+  });
+});
+
 describe("typescript call receivers", () => {
   let project: TypeScriptProject;
 

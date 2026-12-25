@@ -8,7 +8,7 @@ import {
 } from "@0xsarwagya/ontoly-core";
 
 const MAX_REPORTED_SITES = 20;
-const LANGUAGE_TEST_FILE_PATTERN = /_test\.(go|py)$|(^|\/)(test_[^/]*|conftest)\.py$|(^|[/.])e2e[/.]/;
+const LANGUAGE_TEST_FILE_PATTERN = /_test\.py$|(^|\/)(test_[^/]*|conftest)\.py$|(^|[/.])e2e[/.]/;
 
 // Type aliases, not interfaces, so that they are assignable to JsonObject.
 export type UnresolvedCall = {
@@ -121,7 +121,7 @@ function callKey(node: SoftwareGraphNode, name: string): string {
   return `${language === "javascript" ? "typescript" : String(language)}\0${name}`;
 }
 
-// `isTestFile` misses the Go, pytest and e2e file names. Source must sort first here, or the cap could hide it.
+// `isTestFile` misses the pytest and e2e file names. Source must sort first here, or the cap could hide it.
 function isTestSource(file: string, testPaths: readonly string[] | undefined): boolean {
   return isTestFile(file, testPaths) || LANGUAGE_TEST_FILE_PATTERN.test(file);
 }

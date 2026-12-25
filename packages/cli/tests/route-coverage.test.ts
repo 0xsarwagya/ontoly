@@ -35,14 +35,30 @@ func main() {
 }
 `;
 
+const GO_TEST_SOURCE = `package main
+
+import (
+	"testing"
+
+	"github.com/gin-gonic/gin"
+)
+
+func TestList(t *testing.T) {
+	r := gin.New()
+	for _, tc := range []struct{ path string }{{"/items"}} {
+		r.GET(tc.path, list)
+	}
+}
+`;
+
 const { graph } = await buildSoftwareGraphFromMemory({
-  files: { "api/app.py": PYTHON_SOURCE, "go.mod": "module example.com/shop\n", "main.go": GO_SOURCE },
+  files: { "api/app.py": PYTHON_SOURCE, "go.mod": "module example.com/shop\n", "main.go": GO_SOURCE, "main_test.go": GO_TEST_SOURCE },
   passes: defaultCompilerPasses(),
 });
 const routes = analyzeSemanticCoverage(graph).metrics.find((metric) => metric.id === "routes");
 
 describe("route coverage of a project with Python and Go", () => {
-  it("lists the missed routes of both", () => {
+  it("lists the missed routes of both, without those in tests", () => {
     expect(routes?.missingEntities).toEqual(["api/app.py:10 @router.get", "main.go:14 r.GET", "main.go:15 r.POST"]);
   });
 

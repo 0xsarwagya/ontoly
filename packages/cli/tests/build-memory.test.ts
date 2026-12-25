@@ -46,8 +46,15 @@ interface CliRun {
   readonly env?: NodeJS.ProcessEnv;
 }
 
+// Each array takes 240 MB, far more than the 16 MB a thread gets to stop in, so V8 ends the process.
+const ABORTING_CONFIG = `const blocks: number[][] = [];
+for (;;) blocks.push(new Array(30_000_000).fill(1.5));
+export default {};
+`;
+
 const HEAP_MB = 40;
 const TINY_MACHINE_MB = 40;
+const ABORTING_MACHINE_MB = 400;
 const SMALL_MACHINE_MB = 1_000;
 const LARGE_MACHINE_MB = 16_000;
 
@@ -111,6 +118,14 @@ describe.skipIf(!existsSync(CLI))("a build on a small machine", () => {
     expect(runBuild({ cwd: createRepository(), machineMb: TINY_MACHINE_MB }, ["."]).stderr).toContain("ONTOLY4003");
   }, CLI_TIMEOUT_MS);
 
+  it("says so without a stack trace when V8 aborts the process", () => {
+    const cwd = createRepository({ "ontoly.config.ts": ABORTING_CONFIG });
+    const { status, stderr } = runBuild({ cwd, machineMb: ABORTING_MACHINE_MB }, ["."]);
+
+    expect({ status, code: /ONTOLY\d+/.exec(stderr)?.[0], hasTrace: stderr.includes("FATAL ERROR") })
+      .toEqual({ status: 1, code: "ONTOLY4003", hasTrace: false });
+  }, CLI_TIMEOUT_MS);
+
   it("never advises a heap", () => {
     expect(runBuild({ cwd: createRepository(), machineMb: TINY_MACHINE_MB }, ["."]).stderr).not.toMatch(/max-old-space-size|NODE_OPTIONS/);
   }, CLI_TIMEOUT_MS);
@@ -169,6 +184,10 @@ describe.skipIf(!existsSync(CLI))("a remote build on a small machine", () => {
 
   it("removes the checkout when it runs out of memory", () => {
     expect(buildRemote({}, TINY_MACHINE_MB)).toMatchObject({ status: 1, checkoutCount: 0 });
+  }, CLI_TIMEOUT_MS);
+
+  it("removes the checkout when V8 aborts the process", () => {
+    expect(buildRemote({ "ontoly.config.ts": ABORTING_CONFIG }, ABORTING_MACHINE_MB)).toMatchObject({ status: 1, checkoutCount: 0 });
   }, CLI_TIMEOUT_MS);
 });
 
