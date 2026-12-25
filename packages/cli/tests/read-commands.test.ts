@@ -5,9 +5,11 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 
+const SPAWN_TIMEOUT_MS = 50_000;
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const SHARED_NAME_COUNT = 14;
 const TIMEOUT_MS = 60_000;
+const GRAPH_WITHOUT_METADATA = JSON.stringify({ repository: { root: ".", name: "shop" }, nodes: [], edges: [], diagnostics: [], indexes: {} });
 
 const GRAPH_COMMANDS: readonly (readonly string[])[] = [
   ["query", "callers", "helper"],
@@ -47,7 +49,7 @@ function createRepository(files: Readonly<Record<string, string>>): string {
 }
 
 function runCli(cwd: string, args: readonly string[], input = ""): SpawnSyncReturns<string> {
-  return spawnSync(process.execPath, [cli, ...args], { cwd, input, encoding: "utf8" });
+  return spawnSync(process.execPath, [cli, ...args], { cwd, input, encoding: "utf8", timeout: SPAWN_TIMEOUT_MS });
 }
 
 function nameCommand(args: readonly string[]): { readonly name: string; readonly args: readonly string[] } {
@@ -87,10 +89,16 @@ describe.skipIf(!existsSync(cli))("read commands without a graph", () => {
     expect(["ontoly-output", ".ontoly", "exported.json"].filter((path) => existsSync(join(repository, path)))).toEqual([]);
   });
 
-  it.each(["{", "{}", "[]", "null"])("says that a graph file holding %s needs a new build", (contents) => {
+  it.each(["{", "{}", "[]", "null", GRAPH_WITHOUT_METADATA])("says that a graph file holding %s needs a new build", (contents) => {
     const corrupt = createRepository({ "SoftwareGraph.json": contents });
 
     expect(JSON.parse(runCli(corrupt, ["stats", "--output", ".", "--json"]).stdout).error.code).toBe("ONTOLY2003");
+  });
+
+  it("says so for an incomplete graph file given to ontoly diff", () => {
+    const incomplete = createRepository({ "graph.json": GRAPH_WITHOUT_METADATA });
+
+    expect(JSON.parse(runCli(incomplete, ["diff", "graph.json", "graph.json", "--json"]).stdout).error.code).toBe("ONTOLY2003");
   });
 
   it("still lets ontoly mcp build one at start", () => {

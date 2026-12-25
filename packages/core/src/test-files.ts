@@ -1,6 +1,6 @@
 import { normalizePath } from "./index";
 
-const TEST_FILE_PATTERN = /(^|[/.])(test|tests|spec|__tests__)([/.]|$)|\.(test|spec)\./i;
+const TEST_FILE_PATTERN = /(^|[/.])(test|tests|spec|__tests__)([/.]|$)|\.(test|spec)\.|_test\.go$/i;
 const TEST_QUERY_TERMS = new Set(["test", "tests", "spec", "specs", "e2e"]);
 
 /** Search score taken off a test file's entity: below a source entity it ties or nearly ties with, not a clearly better one. */

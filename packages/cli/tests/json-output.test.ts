@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 
+const SPAWN_TIMEOUT_MS = 50_000;
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const manifest = fileURLToPath(new URL("../package.json", import.meta.url));
 const GRAPH = join("ontoly-output", "SoftwareGraph.json");
@@ -68,7 +69,7 @@ function createCommittedRepository(): string {
     GIT_COMMITTER_EMAIL: "test@ontoly.invalid",
   };
   for (const args of [["init", "-q"], ["add", "."], ["commit", "-qm", "init"]]) {
-    spawnSync("git", args, { cwd: directory, env });
+    spawnSync("git", args, { cwd: directory, env, timeout: SPAWN_TIMEOUT_MS });
   }
   return directory;
 }
@@ -81,12 +82,12 @@ describe.skipIf(!existsSync(cli))("JSON output", () => {
   beforeAll(() => {
     repository = createCommittedRepository();
     for (const args of ARTIFACT_BUILDS) {
-      spawnSync(process.execPath, [cli, ...args], { cwd: repository });
+      spawnSync(process.execPath, [cli, ...args], { cwd: repository, timeout: SPAWN_TIMEOUT_MS });
     }
   }, 60_000);
 
   it.each(JSON_COMMANDS)("stamps the version on ontoly $args", ({ args, input = "" }) => {
-    const result = spawnSync(process.execPath, [cli, ...args], { cwd: repository, input, encoding: "utf8" });
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: repository, input, encoding: "utf8", timeout: SPAWN_TIMEOUT_MS });
 
     expect(JSON.parse(result.stdout)).toMatchObject({ ontolyVersion: version, schemaVersion: "1.0.0" });
   }, 60_000);

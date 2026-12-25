@@ -18,6 +18,14 @@ describe("isTestFile", () => {
     expect(isTestFile("packages/core/tests/graph.ts")).toBe(true);
   });
 
+  it("recognizes a Go test file", () => {
+    expect(isTestFile("server/api/routes_test.go")).toBe(true);
+  });
+
+  it("leaves a Go file whose name only contains test", () => {
+    expect(isTestFile("server/api/latest.go")).toBe(false);
+  });
+
   it("leaves a source file whose name only contains spec", () => {
     expect(isTestFile("src/openapi-spec.ts")).toBe(false);
   });

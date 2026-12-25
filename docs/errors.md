@@ -25,7 +25,7 @@ docs/getting-started/query-the-graph
 - `ONTOLY2002` no Software Graph to read; run `ontoly build`
 - `ONTOLY2003` the Software Graph cannot be read; run `ontoly build`
 - `ONTOLY4001` graph compilation failed
-- `ONTOLY4003` the build ran out of memory
+- `ONTOLY4003` the build ran out of memory, or Node.js aborted it, usually for lack of memory
 
 ## JSON Errors
 

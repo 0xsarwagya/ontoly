@@ -148,7 +148,7 @@ import {
   type SkillValidationReport,
 } from "./skills";
 import { checkInstallDrift } from "./install-drift";
-import { findHeapLimit, readBuildThreadTask, runBuildThread } from "./build-memory";
+import { findHeapLimit, readBuildThreadTask, runBuildProcess } from "./build-memory";
 import { createOntolyOutputBundle, type OntolyOutputBundle } from "./output";
 
 interface ParsedCli {
@@ -511,26 +511,45 @@ async function buildCommand(cli: ParsedCli): Promise<void> {
     if (heapLimitMb === undefined) {
       await buildRepository(cli, repository);
     } else {
-      await buildRepositoryInThread(heapLimitMb, repository);
+      await buildRepositoryInProcess(heapLimitMb, repository);
     }
   } finally {
     await cleanup();
   }
 }
 
-async function buildRepositoryInThread(heapLimitMb: number, repository: RepositoryLocation): Promise<void> {
-  const result = await runBuildThread(import.meta.url, heapLimitMb, repository);
+async function buildRepositoryInProcess(heapLimitMb: number, repository: RepositoryLocation): Promise<void> {
+  const result = await runBuildProcess({
+    cliUrl: import.meta.url,
+    cliArguments: process.argv.slice(2),
+    heapLimitMb,
+    task: repository,
+  });
 
-  if (result.kind === "out-of-memory") {
-    throw new OntolyCliError({
-      code: "ONTOLY4003",
-      message: `The build ran out of memory with a heap limit of ${heapLimitMb} MB, the most it uses on this machine.`,
-      suggestion: "Skip directories with `exclude` in ontoly.config.ts, or build on a machine with more memory.",
-      docs: "docs/troubleshooting.md#a-build-runs-out-of-memory",
-    });
+  const limit = `a heap limit of ${heapLimitMb} MB, the most it uses on this machine`;
+
+  switch (result.kind) {
+    case "exited":
+      process.exitCode = result.exitCode;
+      return;
+
+    case "out-of-memory":
+      throw createOutOfMemoryError(`The build ran out of memory with ${limit}.`);
+
+    case "aborted":
+      throw createOutOfMemoryError(
+        `Node.js aborted the build, usually because it ran out of memory. It had ${limit}. The output above names the cause.`,
+      );
   }
+}
 
-  process.exitCode = result.exitCode;
+function createOutOfMemoryError(message: string): OntolyCliError {
+  return new OntolyCliError({
+    code: "ONTOLY4003",
+    message,
+    suggestion: "Skip directories with `exclude` in ontoly.config.ts, or build on a machine with more memory.",
+    docs: "docs/troubleshooting.md#a-build-runs-out-of-memory",
+  });
 }
 
 async function buildRepository(cli: ParsedCli, repository: RepositoryLocation): Promise<void> {
@@ -1007,8 +1026,21 @@ async function loadGraphFile(path: string): Promise<SoftwareGraph> {
       cause: error,
     });
   }
+  const graph = parseGraphFile(path, contents);
+  if (!isSoftwareGraph(graph)) {
+    throw new OntolyCliError({
+      code: "ONTOLY2003",
+      message: `${path} does not hold a complete Software Graph.`,
+      suggestion: "Regenerate the artifact with ontoly build and try again.",
+      docs: "docs/graph-diffing.md",
+    });
+  }
+  return graph;
+}
+
+function parseGraphFile(path: string, contents: string): unknown {
   try {
-    return JSON.parse(contents) as SoftwareGraph;
+    return JSON.parse(contents);
   } catch (error) {
     throw new OntolyCliError({
       code: "ONTOLY1052",
@@ -2519,7 +2551,13 @@ async function loadPersistedGraph(
 }
 
 function isSoftwareGraph(value: unknown): value is SoftwareGraph {
-  return isJsonObject(value) && isJsonObject(value.repository) && Array.isArray(value.nodes) && Array.isArray(value.edges);
+  return isJsonObject(value)
+    && isJsonObject(value.repository)
+    && isJsonObject(value.metadata)
+    && isJsonObject(value.indexes)
+    && Array.isArray(value.nodes)
+    && Array.isArray(value.edges)
+    && Array.isArray(value.diagnostics);
 }
 
 function buildCommandFor(cli: ParsedCli, root: string): string {
