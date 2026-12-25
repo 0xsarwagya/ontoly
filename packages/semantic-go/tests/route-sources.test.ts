@@ -183,6 +183,18 @@ describe("Go calls on types that hold a router", () => {
   });
 
   it.each([
+    ["a variable from another package's function", "metrics"],
+    ["an object with methods", "&server{}"],
+    ["a value of another package's type", "context.Background()"],
+  ])("do not take middleware before %s for the handler", (_, last) => {
+    const { relationships } = generateArtifacts({
+      "main.go": callServer(`s.GET("/users", list, ${last})`).replace("func main()", "var metrics = gin.WrapH(nil)\n\nfunc main()"),
+    });
+
+    expect(relationships.filter(({ type }) => type === "HANDLES")).toEqual([]);
+  });
+
+  it.each([
     ["a description", `s.GET("/users", list, "Lists users")`, ["list"]],
     ["options", `s.GET("/users", list, struct{ isPublic bool }{true})`, ["list"]],
     ["only an object", `s.GET("/users", &server{})`, []],

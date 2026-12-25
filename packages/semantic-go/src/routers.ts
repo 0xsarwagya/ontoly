@@ -146,7 +146,7 @@ class RouterScope {
     return this.#joinPaths(this.#readWrapper(callIndex, wrapper, methodId, framework), path)
       .filter((route) => route.path.unresolvedPrefix === undefined
         ? route.path.text === "" || route.path.text.startsWith("/")
-        : this.#handlers.findWrappedHandler(callIndex, framework, route.entered) !== undefined)
+        : this.#handlers.passesHandler(callIndex, route.entered))
       .map((route) => ({ ...route, isWrapped: true }));
   }
 

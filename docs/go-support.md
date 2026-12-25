@@ -146,6 +146,7 @@ Known limits:
   without the prefix of its mount.
 - A type that stores routes in a list and registers them later gives no routes, and
   coverage counts one missed line for all of them.
+- A type that holds its router only in a field of a generic type gives no routes.
 - A wrapper gives its routes an unknown prefix when it adds a prefix of its own, has
   its own `Group()` method, or is created on several groups.
 - A `doc.go` that declares `package documentation` next to a package of another

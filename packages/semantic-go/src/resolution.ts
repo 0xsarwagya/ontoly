@@ -92,12 +92,8 @@ export class GoResolver {
   }
 
   findElementType(type: GoType): GoType | undefined {
-    const underlying = this.#underlyingType(type);
+    const underlying = this.findUnderlyingType(type);
     return "element" in underlying ? this.resolveType(underlying.element) : undefined;
-  }
-
-  isFunction(type: GoType): boolean {
-    return this.#underlyingType(type).kind === "function";
   }
 
   hasMethod(type: GoType, name: string): boolean {
@@ -244,7 +240,7 @@ export class GoResolver {
       case "element":
         return this.#resolveElement(value.operand);
       case "key": {
-        const type = this.#underlyingType(this.typeOf(this.resolve(value.operand)));
+        const type = this.findUnderlyingType(this.typeOf(this.resolve(value.operand)));
         if (type.kind === "map") return { kind: "value", type: this.resolveType(type.key) };
         // Ranging over a channel gives its elements first.
         return type.kind === "channel" ? { kind: "value", type: this.resolveType(type.element) } : UNKNOWN;
@@ -379,7 +375,7 @@ export class GoResolver {
 
   // `type A B` has the fields of B, and its interface methods, but not the methods declared on B.
   #findShape(type: GoType): StructShape | InterfaceShape {
-    const underlying = this.#underlyingType(type);
+    const underlying = this.findUnderlyingType(type);
     if (underlying.kind === "struct") return underlying;
     if (underlying.kind !== "named") return EMPTY_SHAPE;
     const [first, ...others] = underlying.variants;
@@ -394,7 +390,7 @@ export class GoResolver {
     return { kind: "struct", structId: id, fields: commonFields, scope, isPartial };
   }
 
-  #underlyingType(type: GoType): GoType {
+  findUnderlyingType(type: GoType): GoType {
     let current = type;
     for (let hops = 0; hops < MAX_TYPE_HOPS; hops += 1) {
       if (current.kind !== "named") return current;
@@ -416,7 +412,7 @@ export class GoResolver {
     const callee = this.resolveCallee(callIndex);
     if (callee.kind === "type") return { kind: "value", type: callee.type };
     if (callee.kind === "builtin") return this.#resolveBuiltinResult(callee.name, callIndex);
-    const type = this.#underlyingType(this.typeOf(callee));
+    const type = this.findUnderlyingType(this.typeOf(callee));
     const result = type.kind === "function" ? type.results[index] : undefined;
     return result ? { kind: "value", type: this.resolveType(result) } : UNKNOWN;
   }
