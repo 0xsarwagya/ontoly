@@ -244,6 +244,21 @@ def also_valid():
     expect(project.metadata.fileCount).toBe(2);
   });
 
+  // The parser replaces its objects for syntax nodes as memory fills up, so this needs many files.
+  it("reads the value of every assignment in a large project", () => {
+    const sources = Object.fromEntries(Array.from({ length: 400 }, (_, index) => [
+      `m${index}.py`,
+      `class C${index}:\n    def run(self, a, b=1):\n        x = a\n        y = self.go(x, b)\n        return y\n\n__all__ = ["C${index}"]\n`,
+    ]));
+    const project = analyzePythonProject({
+      root: "/test",
+      files: Object.keys(sources).sort(),
+      sourceProvider: (path) => sources[path.replace("/test/", "")],
+    });
+    const exported = Object.fromEntries(project.assignments.map((item) => [item.file, item.valueExpression]));
+    expect(exported).toEqual(Object.fromEntries(Object.keys(sources).map((file) => [file, `["C${file.slice(1, -3)}"]`])));
+  });
+
   it("extracts class-level assignments", () => {
     const project = analyzeSource(`
 class Config:
@@ -254,5 +269,21 @@ class Config:
     const debugAssign = project.assignments.find(a => a.target === "DEBUG");
     expect(debugAssign).toBeDefined();
     expect(debugAssign!.annotation).toBe("bool");
+  });
+
+  it("keeps comments out of a parameter list", () => {
+    const project = analyzeSource("def run(\n    # which user\n    user: User,\n): pass\n");
+    expect(project.functions[0]?.parameters.map((parameter) => parameter.name)).toEqual(["user"]);
+  });
+
+  it("records subscripted bases without their type arguments", () => {
+    const project = analyzeSource("class Recipes(Repository[Recipe]): pass\n");
+    expect(project.classes[0]?.bases).toEqual(["Repository"]);
+  });
+
+  it("gives a lambda parameter a scope of its own", () => {
+    const project = analyzeSource("def run(user):\n    return lambda user: user\n");
+    const scopeIds = project.bindings.filter((binding) => binding.name === "user").map((binding) => binding.scopeId);
+    expect(new Set(scopeIds).size).toBe(2);
   });
 });

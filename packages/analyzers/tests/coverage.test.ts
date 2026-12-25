@@ -92,6 +92,32 @@ describe("call resolution coverage", () => {
   });
 });
 
+describe("route declaration coverage", () => {
+  const graph = graphFrom({
+    nodes: [
+      node("script:app.py", "Script", "app.py", {
+        routeDeclarations: { declared: 2, missing: [{ line: 9, declaration: "@router.get" }] },
+      }),
+      node("class:app.py:Users", "Class", "Users"),
+      node("method:app.py:Users.list", "Method", "Users.list"),
+      node("route:GET:/users", "Route", "GET:/users", { method: "GET", path: "/users" }),
+    ],
+    edges: [
+      edge("MOUNTS", "class:app.py:Users", "route:GET:/users"),
+      edge("HANDLES", "route:GET:/users", "method:app.py:Users.list"),
+    ],
+  });
+  const routes = analyzeSemanticCoverage(graph).metrics.find((metric) => metric.id === "routes");
+
+  it("lowers the figure for a declared route that is not in the graph", () => {
+    expect(routes?.coverage).toBe(50);
+  });
+
+  it("lists the missed declaration as file:line decorator", () => {
+    expect(routes?.missingEntities).toEqual(["app.py:9 @router.get"]);
+  });
+});
+
 function graphFrom(input: {
   readonly nodes: readonly SoftwareGraphNode[];
   readonly edges: readonly SoftwareGraphEdge[];

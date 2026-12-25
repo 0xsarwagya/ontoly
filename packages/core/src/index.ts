@@ -612,6 +612,7 @@ export function getEdge(graph: SoftwareGraph, id: string): SoftwareGraphEdge | u
 }
 
 export * from "./call-sites";
+export * from "./route-declarations";
 export * from "./semantic-index";
 export * from "./test-files";
 

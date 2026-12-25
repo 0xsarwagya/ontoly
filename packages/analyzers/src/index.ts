@@ -3,6 +3,7 @@ import {
   createDiagnosticId,
   isTestFile,
   readCallSiteSummary,
+  readRouteDeclarationSummary,
   type CallSiteSummary,
   type JsonObject,
   type NodeType,
@@ -381,7 +382,24 @@ function analyzeControllers(_graph: SoftwareGraph, indexes: GraphIndexes): Seman
   });
 }
 
-function analyzeRoutes(_graph: SoftwareGraph, indexes: GraphIndexes): SemanticCoverageMetric {
+interface RouteDeclarationCounts {
+  readonly declared: number;
+  readonly missing: readonly string[];
+}
+
+function countRouteDeclarations(graph: SoftwareGraph): RouteDeclarationCounts {
+  const files = graph.nodes.flatMap((node) => {
+    const summary = readRouteDeclarationSummary(node.metadata);
+    return summary ? [{ file: node.file ?? node.name, summary }] : [];
+  });
+  return {
+    declared: files.reduce((total, { summary }) => total + summary.declared, 0),
+    missing: files.flatMap(({ file, summary }) =>
+      summary.missing.map(({ line, declaration }) => `${file}:${line} ${declaration}`)),
+  };
+}
+
+function analyzeRoutes(graph: SoftwareGraph, indexes: GraphIndexes): SemanticCoverageMetric {
   const routes = byType(indexes, "Route");
   const withoutHandlers = routes
     .filter((route) => outgoing(indexes, route.id, ["HANDLES"]).length === 0)
@@ -392,12 +410,16 @@ function analyzeRoutes(_graph: SoftwareGraph, indexes: GraphIndexes): SemanticCo
     .map((node) => node.id)
     .sort();
   const duplicateRouteKeys = duplicateValues(routes.map(routeKey));
+  const declarations = countRouteDeclarations(graph);
   const diagnostics = [
     ...withoutHandlers.map((id) =>
       diagnostic("SEMANTIC_ROUTE_WITHOUT_HANDLER", "warning", `Route ${id} has no HANDLES edge.`, id, "routes"),
     ),
     ...withoutControllers.map((id) =>
       diagnostic("SEMANTIC_ROUTE_WITHOUT_CONTROLLER", "warning", `Route ${id} is not mounted by a controller or module.`, id, "routes"),
+    ),
+    ...declarations.missing.map((declaration) =>
+      diagnostic("SEMANTIC_ROUTE_NOT_IN_GRAPH", "warning", `Route declaration ${declaration} has no Route node.`, declaration, "routes"),
     ),
     ...duplicateRouteKeys.map((key) =>
       diagnostic("SEMANTIC_DUPLICATE_ROUTE", "warning", `Multiple Route nodes share ${key}.`, key, "routes"),
@@ -407,14 +429,14 @@ function analyzeRoutes(_graph: SoftwareGraph, indexes: GraphIndexes): SemanticCo
   return metric({
     id: "routes",
     label: "Routes",
-    total: routes.length,
+    total: routes.length + declarations.missing.length,
     covered: Math.max(0, routes.length - unique([...withoutHandlers, ...withoutControllers]).length),
-    missingEntities: unique([...withoutHandlers, ...withoutControllers]),
+    missingEntities: unique([...withoutHandlers, ...withoutControllers, ...declarations.missing]),
     diagnostics,
     recommendations: diagnostics.length > 0
       ? ["Routes should have HANDLES edges and a controller/module mounting edge."]
       : [],
-    metadata: { duplicateRouteKeys: [...duplicateRouteKeys] },
+    metadata: { duplicateRouteKeys: [...duplicateRouteKeys], declaredInSource: declarations.declared },
   });
 }
 
