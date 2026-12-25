@@ -1,6 +1,6 @@
-import { fork, type ChildProcess } from "node:child_process";
+import { fork } from "node:child_process";
+import { once } from "node:events";
 import { totalmem } from "node:os";
-import type { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { getHeapStatistics } from "node:v8";
 import { isMainThread, Worker, workerData } from "node:worker_threads";
@@ -11,10 +11,9 @@ const MAX_MACHINE_MEMORY_SHARE = 0.75;
 const HEAP_FLAG_PATTERN = /--max[-_](old[-_]space|heap)[-_]size/;
 const OUT_OF_MEMORY_ERROR_CODE = "ERR_WORKER_OUT_OF_MEMORY";
 const BUILD_THREAD_KIND = "ontoly-build";
-const V8_CRASH_PATTERN = /\n<--- Last few GCs|FATAL ERROR: /;
-const V8_OUT_OF_MEMORY_PATTERN = /FATAL ERROR: .*out of memory/;
-/** Carries what the build thread prints as errors, so that descriptor 2 can be searched for a crash of V8. */
-export const ERROR_OUTPUT_FD = 3;
+/** How Node ends a process that V8 aborted, by platform. */
+const ABORT_SIGNAL = "SIGABRT";
+const ABORT_EXIT_CODE = 134;
 
 export interface HeapInput {
   readonly machineMemoryMb: number;
@@ -27,8 +26,11 @@ export type BuildThreadResult =
   | { readonly kind: "exited"; readonly exitCode: number }
   | { readonly kind: "out-of-memory" };
 
+/** `aborted`: the process ended before it could report, which V8 causes when it runs out of memory. */
+export type BuildProcessResult = BuildThreadResult | { readonly kind: "aborted" };
+
 /** An `Error` loses its message on the way between processes, so its parts are sent. Any other thrown value is text. */
-type SentError = string | { readonly message: string; readonly stack?: string | undefined; readonly code?: string | undefined };
+type SentError = string | { readonly message: string; readonly stack: string; readonly code?: string | number | undefined };
 
 export type BuildReport = BuildThreadResult | { readonly kind: "failed"; readonly error: SentError };
 
@@ -63,63 +65,41 @@ export function chooseHeapLimit({ machineMemoryMb, heapLimitMb, nodeArguments }:
  * Runs the build thread in a process of its own. A thread at its heap limit gets 16 MB more to stop in; when one garbage
  * collection needs more than that, V8 aborts the whole process, and only another one can still report it.
  */
-export function runBuildProcess<Task>(request: BuildRequest<Task>): Promise<BuildThreadResult> {
+export async function runBuildProcess<Task>(request: BuildRequest<Task>): Promise<BuildProcessResult> {
   const buildProcess = fork(fileURLToPath(new URL("./build-process.js", request.cliUrl)), {
-    stdio: ["ignore", "inherit", "pipe", "pipe", "ipc"],
+    stdio: ["ignore", "inherit", "inherit", "ipc"],
   });
-  const errorOutput = buildProcess.stdio[ERROR_OUTPUT_FD] as Readable;
-  errorOutput.pipe(process.stderr, { end: false });
-  buildProcess.send(request);
-  return waitForReport(buildProcess);
-}
-
-function waitForReport(buildProcess: ChildProcess): Promise<BuildThreadResult> {
   let report: BuildReport | undefined;
-  let output = "";
-  let printedLength = 0;
-  const printUpTo = (end: number): void => {
-    process.stderr.write(output.slice(printedLength, end));
-    printedLength = end;
-  };
   buildProcess.once("message", (message: BuildReport) => {
     report = message;
   });
-  buildProcess.stderr?.setEncoding("utf8").on("data", (text: string) => {
-    output += text;
-    printUpTo(findCrashStart(output));
-  });
+  buildProcess.send(request);
 
-  return new Promise((resolve, reject) => {
-    buildProcess.once("error", reject);
-    buildProcess.once("close", (exitCode, signal) => {
-      if (!report && V8_OUT_OF_MEMORY_PATTERN.test(output)) {
-        resolve({ kind: "out-of-memory" });
-        return;
-      }
+  // A report can arrive after the exit, but not after the channel closes.
+  const [[exitCode, signal]] = await Promise.all([once(buildProcess, "exit"), once(buildProcess, "disconnect")]);
 
-      printUpTo(output.length);
-      if (!report) {
-        reject(new Error(`The build process ended with ${signal ?? `exit code ${exitCode}`}.`));
-      } else if (report.kind === "failed") {
-        reject(receiveError(report.error));
-      } else {
-        resolve(report);
-      }
-    });
-  });
-}
-
-function findCrashStart(output: string): number {
-  const start = output.search(V8_CRASH_PATTERN);
-  return start === -1 ? output.length : start;
+  if (report?.kind === "failed") {
+    throw receiveError(report.error);
+  }
+  if (report) {
+    return report;
+  }
+  if (signal === ABORT_SIGNAL || exitCode === ABORT_EXIT_CODE) {
+    return { kind: "aborted" };
+  }
+  throw new Error(`The build process ended with ${signal ?? `exit code ${exitCode}`}.`);
 }
 
 export function describeError(error: unknown): SentError {
   if (!(error instanceof Error)) {
     return String(error);
   }
-  const { message, stack, code }: NodeJS.ErrnoException = error;
-  return { message, stack, code };
+  const code: unknown = "code" in error ? error.code : undefined;
+  return {
+    message: String(error.message),
+    stack: String(error.stack),
+    code: typeof code === "string" || typeof code === "number" ? code : undefined,
+  };
 }
 
 function receiveError(error: SentError): unknown {
@@ -129,22 +109,13 @@ function receiveError(error: SentError): unknown {
 /** Runs the CLI in a thread with its own heap limit, which a running process cannot raise for itself. */
 export function runBuildThread<Task>(
   { cliUrl, cliArguments, heapLimitMb, task }: BuildRequest<Task>,
-  errorOutput: Writable,
 ): Promise<BuildThreadResult> {
   const data: BuildThreadData<Task> = { kind: BUILD_THREAD_KIND, task };
   const thread = new Worker(new URL(cliUrl), {
     argv: [...cliArguments],
     resourceLimits: { maxOldGenerationSizeMb: heapLimitMb },
-    stderr: true,
     workerData: data,
   });
-  // Bun has no such stream: its threads print to descriptor 2.
-  const threadErrorOutput: Readable | null = thread.stderr;
-  if (threadErrorOutput) {
-    threadErrorOutput.pipe(errorOutput);
-  } else {
-    errorOutput.end();
-  }
 
   return new Promise((resolve, reject) => {
     thread.once("error", (error: NodeJS.ErrnoException | undefined) => {

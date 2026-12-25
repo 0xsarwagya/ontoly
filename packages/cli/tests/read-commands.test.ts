@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 
+const SPAWN_TIMEOUT_MS = 50_000;
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const SHARED_NAME_COUNT = 14;
 const TIMEOUT_MS = 60_000;
@@ -48,7 +49,7 @@ function createRepository(files: Readonly<Record<string, string>>): string {
 }
 
 function runCli(cwd: string, args: readonly string[], input = ""): SpawnSyncReturns<string> {
-  return spawnSync(process.execPath, [cli, ...args], { cwd, input, encoding: "utf8" });
+  return spawnSync(process.execPath, [cli, ...args], { cwd, input, encoding: "utf8", timeout: SPAWN_TIMEOUT_MS });
 }
 
 function nameCommand(args: readonly string[]): { readonly name: string; readonly args: readonly string[] } {

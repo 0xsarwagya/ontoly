@@ -526,10 +526,13 @@ async function buildRepositoryInProcess(heapLimitMb: number, repository: Reposit
     task: repository,
   });
 
-  if (result.kind === "out-of-memory") {
+  if (result.kind !== "exited") {
+    const limit = `a heap limit of ${heapLimitMb} MB, the most it uses on this machine`;
     throw new OntolyCliError({
       code: "ONTOLY4003",
-      message: `The build ran out of memory with a heap limit of ${heapLimitMb} MB, the most it uses on this machine.`,
+      message: result.kind === "aborted"
+        ? `Node.js aborted the build, usually because it ran out of memory. It had ${limit}. The output above names the cause.`
+        : `The build ran out of memory with ${limit}.`,
       suggestion: "Skip directories with `exclude` in ontoly.config.ts, or build on a machine with more memory.",
       docs: "docs/troubleshooting.md#a-build-runs-out-of-memory",
     });
