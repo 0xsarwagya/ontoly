@@ -11,8 +11,9 @@ const MAX_MACHINE_MEMORY_SHARE = 0.75;
 const HEAP_FLAG_PATTERN = /--max[-_](old[-_]space|heap)[-_]size/;
 const OUT_OF_MEMORY_ERROR_CODE = "ERR_WORKER_OUT_OF_MEMORY";
 const BUILD_THREAD_KIND = "ontoly-build";
+const V8_CRASH_PATTERN = /\n<--- Last few GCs|FATAL ERROR: /;
 const V8_OUT_OF_MEMORY_PATTERN = /FATAL ERROR: .*out of memory/;
-/** Carries what the build prints as errors. Descriptor 2 of the build process holds only what Node prints in a crash. */
+/** Carries what the build thread prints as errors, so that descriptor 2 can be searched for a crash of V8. */
 export const ERROR_OUTPUT_FD = 3;
 
 export interface HeapInput {
@@ -26,7 +27,10 @@ export type BuildThreadResult =
   | { readonly kind: "exited"; readonly exitCode: number }
   | { readonly kind: "out-of-memory" };
 
-export type BuildReport = BuildThreadResult | { readonly kind: "failed"; readonly error: unknown };
+/** An `Error` loses its message on the way between processes, so its parts are sent. Any other thrown value is text. */
+type SentError = string | { readonly message: string; readonly stack?: string | undefined; readonly code?: string | undefined };
+
+export type BuildReport = BuildThreadResult | { readonly kind: "failed"; readonly error: SentError };
 
 export interface BuildRequest<Task> {
   readonly cliUrl: string;
@@ -61,7 +65,6 @@ export function chooseHeapLimit({ machineMemoryMb, heapLimitMb, nodeArguments }:
  */
 export function runBuildProcess<Task>(request: BuildRequest<Task>): Promise<BuildThreadResult> {
   const buildProcess = fork(fileURLToPath(new URL("./build-process.js", request.cliUrl)), {
-    serialization: "advanced",
     stdio: ["ignore", "inherit", "pipe", "pipe", "ipc"],
   });
   const errorOutput = buildProcess.stdio[ERROR_OUTPUT_FD] as Readable;
@@ -72,28 +75,55 @@ export function runBuildProcess<Task>(request: BuildRequest<Task>): Promise<Buil
 
 function waitForReport(buildProcess: ChildProcess): Promise<BuildThreadResult> {
   let report: BuildReport | undefined;
-  let crashOutput = "";
+  let output = "";
+  let printedLength = 0;
+  const printUpTo = (end: number): void => {
+    process.stderr.write(output.slice(printedLength, end));
+    printedLength = end;
+  };
   buildProcess.once("message", (message: BuildReport) => {
     report = message;
   });
   buildProcess.stderr?.setEncoding("utf8").on("data", (text: string) => {
-    crashOutput += text;
+    output += text;
+    printUpTo(findCrashStart(output));
   });
 
   return new Promise((resolve, reject) => {
     buildProcess.once("error", reject);
     buildProcess.once("close", (exitCode, signal) => {
-      if (report?.kind === "failed") {
-        reject(report.error);
-      } else if (report) {
-        resolve(report);
-      } else if (V8_OUT_OF_MEMORY_PATTERN.test(crashOutput)) {
+      if (!report && V8_OUT_OF_MEMORY_PATTERN.test(output)) {
         resolve({ kind: "out-of-memory" });
+        return;
+      }
+
+      printUpTo(output.length);
+      if (!report) {
+        reject(new Error(`The build process ended with ${signal ?? `exit code ${exitCode}`}.`));
+      } else if (report.kind === "failed") {
+        reject(receiveError(report.error));
       } else {
-        reject(new Error(`The build process ended with ${signal ?? `exit code ${exitCode}`}. ${crashOutput}`.trim()));
+        resolve(report);
       }
     });
   });
+}
+
+function findCrashStart(output: string): number {
+  const start = output.search(V8_CRASH_PATTERN);
+  return start === -1 ? output.length : start;
+}
+
+export function describeError(error: unknown): SentError {
+  if (!(error instanceof Error)) {
+    return String(error);
+  }
+  const { message, stack, code }: NodeJS.ErrnoException = error;
+  return { message, stack, code };
+}
+
+function receiveError(error: SentError): unknown {
+  return typeof error === "string" ? error : Object.assign(new Error(error.message), error);
 }
 
 /** Runs the CLI in a thread with its own heap limit, which a running process cannot raise for itself. */
@@ -108,11 +138,17 @@ export function runBuildThread<Task>(
     stderr: true,
     workerData: data,
   });
-  thread.stderr.pipe(errorOutput);
+  // Bun has no such stream: its threads print to descriptor 2.
+  const threadErrorOutput: Readable | null = thread.stderr;
+  if (threadErrorOutput) {
+    threadErrorOutput.pipe(errorOutput);
+  } else {
+    errorOutput.end();
+  }
 
   return new Promise((resolve, reject) => {
-    thread.once("error", (error: NodeJS.ErrnoException) => {
-      if (error.code === OUT_OF_MEMORY_ERROR_CODE) {
+    thread.once("error", (error: NodeJS.ErrnoException | undefined) => {
+      if (error?.code === OUT_OF_MEMORY_ERROR_CODE) {
         resolve({ kind: "out-of-memory" });
       } else {
         reject(error);

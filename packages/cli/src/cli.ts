@@ -1012,8 +1012,21 @@ async function loadGraphFile(path: string): Promise<SoftwareGraph> {
       cause: error,
     });
   }
+  const graph = parseGraphFile(path, contents);
+  if (!isSoftwareGraph(graph)) {
+    throw new OntolyCliError({
+      code: "ONTOLY2003",
+      message: `${path} does not hold a complete Software Graph.`,
+      suggestion: "Regenerate the artifact with ontoly build and try again.",
+      docs: "docs/graph-diffing.md",
+    });
+  }
+  return graph;
+}
+
+function parseGraphFile(path: string, contents: string): unknown {
   try {
-    return JSON.parse(contents) as SoftwareGraph;
+    return JSON.parse(contents);
   } catch (error) {
     throw new OntolyCliError({
       code: "ONTOLY1052",

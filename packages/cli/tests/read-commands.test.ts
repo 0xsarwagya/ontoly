@@ -94,6 +94,12 @@ describe.skipIf(!existsSync(cli))("read commands without a graph", () => {
     expect(JSON.parse(runCli(corrupt, ["stats", "--output", ".", "--json"]).stdout).error.code).toBe("ONTOLY2003");
   });
 
+  it("says so for an incomplete graph file given to ontoly diff", () => {
+    const incomplete = createRepository({ "graph.json": GRAPH_WITHOUT_METADATA });
+
+    expect(JSON.parse(runCli(incomplete, ["diff", "graph.json", "graph.json", "--json"]).stdout).error.code).toBe("ONTOLY2003");
+  });
+
   it("still lets ontoly mcp build one at start", () => {
     const result = runCli(repository, ["mcp"], "{\"capability\":\"GraphStatistics\"}\n");
 

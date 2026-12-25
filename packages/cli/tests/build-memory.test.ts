@@ -11,6 +11,7 @@ const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const CLI_TIMEOUT_MS = 60_000;
 const SOURCE_MB = 40;
 const IS_WINDOWS = process.platform === "win32";
+const HAS_BUN = spawnSync("bun", ["--version"]).status === 0;
 
 // A machine with little memory, seen by the CLI and by any process or thread it starts.
 const SMALL_MACHINE = `
@@ -137,6 +138,31 @@ describe.skipIf(!existsSync(CLI))("a build on a small machine", () => {
     };
 
     expect(countWarnings({})).toBe(countWarnings({ NODE_OPTIONS: "--max-old-space-size=1000" }));
+  }, CLI_TIMEOUT_MS);
+
+  it.each([
+    ["a rejected promise", "void Promise.reject(new Error('no .env.local'));", "no .env.local"],
+    ["a timer", "setTimeout(() => { throw new TypeError('late failure'); });", "late failure"],
+    ["a refused connection", "void Promise.reject(Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));", "connect ECONNREFUSED"],
+    ["an error with a cause", "void Promise.reject(new Error('outer', { cause: () => 1 }));", "outer"],
+    ["a thrown string", "void Promise.reject('plain text');", "plain text"],
+  ])("prints the message of %s that ends it", (_case, statement, message) => {
+    const cwd = createRepository({ "package.json": '{"type":"module"}', "ontoly.config.ts": `${statement}\nexport default {};\n` });
+
+    expect(runBuild({ cwd, machineMb: SMALL_MACHINE_MB }, ["."]).stderr).toContain(message);
+  }, CLI_TIMEOUT_MS);
+
+  it("prints what is written straight to descriptor 2", () => {
+    const config = "import { writeSync } from 'node:fs';\nwriteSync(2, 'straight to 2');\nexport default {};\n";
+    const cwd = createRepository({ "package.json": '{"type":"module"}', "ontoly.config.ts": config });
+
+    expect(runBuild({ cwd, machineMb: SMALL_MACHINE_MB }, ["."]).stderr).toContain("straight to 2");
+  }, CLI_TIMEOUT_MS);
+
+  it.skipIf(!HAS_BUN)("works on Bun", () => {
+    const { status } = spawnSync("bun", ["--bun", CLI, "build", ".", "--no-html"], { cwd: createRepository(), env: createEnvironment(SMALL_MACHINE_MB) });
+
+    expect(status).toBe(0);
   }, CLI_TIMEOUT_MS);
 
   it("asks for the folder once", () => {

@@ -35,7 +35,7 @@ All notable Ontoly changes are tracked here.
 - **A build that runs out of memory says so even when V8 aborts.** V8 could abort the process before Ontoly reported `ONTOLY4003`, which left a native stack trace, exit code 134 and, for `--remote`, the temporary checkout. The build thread now runs in a process of its own, so the command outlives such a crash and reports `ONTOLY4003` with exit code 1. A build with a heap limit from `NODE_OPTIONS` still runs in one process, where such a crash ends it.
 - **Go test files no longer lower coverage.** `_test.go` files counted as source, so a table-driven `r.GET(tc.path, h)` was a missed route in `ontoly coverage`. They are now test files everywhere: left out of coverage, ranked below source in search and marked `(test)` in query results.
 - **A build gives the same graph from any folder.** `ontoly build /path/to/project` loaded the `@types` packages of the folder it was started in instead of the project's, which changed `callSites.possible` and the graph hash. The TypeScript frontend cache is now `1.9.0`, so the first build after upgrading analyzes TypeScript files again.
-- **An incomplete graph file gives `ONTOLY2003`.** A `SoftwareGraph.json` without `metadata`, `diagnostics` or `indexes` failed with `ONTOLY0000 Cannot read properties of undefined`.
+- **An incomplete graph file gives `ONTOLY2003`.** A `SoftwareGraph.json` without `metadata`, `diagnostics` or `indexes` failed with `ONTOLY0000 Cannot read properties of undefined`. This covers every command that reads the built graph, and `ontoly diff`.
 
 ## 1.4.1
 
