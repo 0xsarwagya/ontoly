@@ -68,6 +68,9 @@ it("lists the same routes for every router and wrapper fixture", () => {
       "chi: wrapper, a group": [
         "GET:/api/users -> list",
       ],
+      "chi: wrapper, a handler object": [
+        "GET:/users -> none after {s}",
+      ],
       "chi: wrapper, a helper": [
         "GET:/users -> list after {s}",
       ],
@@ -86,6 +89,17 @@ it("lists the same routes for every router and wrapper fixture", () => {
       ],
       "chi: wrapper, embedded": [
         "GET:/users -> list",
+      ],
+      "chi: wrapper, key lookups": [],
+      "chi: wrapper, middleware first": [
+        "GET:/users -> list",
+      ],
+      "chi: wrapper, more arguments": [
+        "GET:/constant -> list",
+        "GET:/described -> list",
+        "GET:/flag -> list",
+        "GET:/options -> list",
+        "GET:/permissions -> list",
       ],
       "chi: wrapper, never used": [],
       "chi: wrapper, no router": [
@@ -144,6 +158,9 @@ it("lists the same routes for every router and wrapper fixture", () => {
       "echo: wrapper, a group": [
         "GET:/api/users -> list",
       ],
+      "echo: wrapper, a handler object": [
+        "GET:/users -> none after {s}",
+      ],
       "echo: wrapper, a helper": [
         "GET:/users -> list after {s}",
       ],
@@ -162,6 +179,17 @@ it("lists the same routes for every router and wrapper fixture", () => {
       ],
       "echo: wrapper, embedded": [
         "GET:/users -> list",
+      ],
+      "echo: wrapper, key lookups": [],
+      "echo: wrapper, middleware first": [
+        "GET:/users -> show",
+      ],
+      "echo: wrapper, more arguments": [
+        "GET:/constant -> list",
+        "GET:/described -> list",
+        "GET:/flag -> list",
+        "GET:/options -> list",
+        "GET:/permissions -> list",
       ],
       "echo: wrapper, never used": [],
       "echo: wrapper, no router": [
@@ -220,6 +248,9 @@ it("lists the same routes for every router and wrapper fixture", () => {
       "fiber: wrapper, a group": [
         "GET:/api/users -> list",
       ],
+      "fiber: wrapper, a handler object": [
+        "GET:/users -> none after {s}",
+      ],
       "fiber: wrapper, a helper": [
         "GET:/users -> list after {s}",
       ],
@@ -238,6 +269,17 @@ it("lists the same routes for every router and wrapper fixture", () => {
       ],
       "fiber: wrapper, embedded": [
         "GET:/users -> list",
+      ],
+      "fiber: wrapper, key lookups": [],
+      "fiber: wrapper, middleware first": [
+        "GET:/users -> list",
+      ],
+      "fiber: wrapper, more arguments": [
+        "GET:/constant -> list",
+        "GET:/described -> list",
+        "GET:/flag -> list",
+        "GET:/options -> list",
+        "GET:/permissions -> list",
       ],
       "fiber: wrapper, never used": [],
       "fiber: wrapper, no router": [
@@ -296,6 +338,9 @@ it("lists the same routes for every router and wrapper fixture", () => {
       "gin: wrapper, a group": [
         "GET:/api/users -> list",
       ],
+      "gin: wrapper, a handler object": [
+        "GET:/users -> none after {s}",
+      ],
       "gin: wrapper, a helper": [
         "GET:/users -> list after {s}",
       ],
@@ -314,6 +359,17 @@ it("lists the same routes for every router and wrapper fixture", () => {
       ],
       "gin: wrapper, embedded": [
         "GET:/users -> list",
+      ],
+      "gin: wrapper, key lookups": [],
+      "gin: wrapper, middleware first": [
+        "GET:/users -> list",
+      ],
+      "gin: wrapper, more arguments": [
+        "GET:/constant -> list",
+        "GET:/described -> list",
+        "GET:/flag -> list",
+        "GET:/options -> list",
+        "GET:/permissions -> list",
       ],
       "gin: wrapper, never used": [],
       "gin: wrapper, no router": [

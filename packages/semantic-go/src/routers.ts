@@ -12,6 +12,7 @@ import {
   type EnteringCalls,
   type Outcome,
 } from "./trace-outcomes";
+import { GoRouteHandlers } from "./route-handlers";
 import { findFrameworkOfType, GoRouterWrappers } from "./router-wrappers";
 import { append, findFunctionDeclaration, findParameter, GoValueIndex, type GoParameterValue } from "./value-index";
 import { GoValueTracer } from "./value-tracer";
@@ -43,6 +44,8 @@ export interface GoRegisteredRoute {
   readonly path: GoPathText;
   /** The callers for which the registration has this path. */
   readonly entered: EnteringCalls;
+  /** Whether the call goes to a repository method that wraps a router. */
+  readonly isWrapped: boolean;
 }
 
 interface Mount {
@@ -58,33 +61,31 @@ type RouterOutcomes = readonly Outcome<GoRouterPrefix>[];
 export class GoRouterTracer {
   readonly #project: GoProject;
   readonly #resolver: GoResolver;
+  readonly #handlers: GoRouteHandlers;
   #production: RouterScope | undefined;
   #tests: RouterScope | undefined;
 
   constructor(project: GoProject, resolver: GoResolver) {
     this.#project = project;
     this.#resolver = resolver;
+    this.#handlers = new GoRouteHandlers(project, resolver);
   }
 
   /** Every prefix and path a call such as `group.GET("/users", list)` registers. */
   listRoutes(callIndex: number): readonly GoRegisteredRoute[] {
     if (isTestFile(this.#project.calls[callIndex]?.file ?? "")) {
-      this.#tests ??= new RouterScope(this.#project, this.#resolver, () => true);
+      this.#tests ??= new RouterScope(this.#project, this.#resolver, this.#handlers, () => true);
       return this.#tests.listRoutes(callIndex);
     }
-    this.#production ??= new RouterScope(this.#project, this.#resolver, (file) => !isTestFile(file));
+    this.#production ??= new RouterScope(this.#project, this.#resolver, this.#handlers, (file) => !isTestFile(file));
     return this.#production.listRoutes(callIndex);
   }
 
-  /** What a value is for these callers: the argument they pass, when it is a parameter. */
-  findPassedValue(valueId: GoValueId, entered: EnteringCalls): GoValueId {
-    const parameter = findParameter(this.#project, valueId);
-    const caller = parameter && entered.get(parameter.owner);
-    if (parameter === undefined || caller === undefined) return valueId;
-    return this.findPassedValue(
-      this.#project.flow.calls[caller]?.arguments[parameter.index] ?? UNKNOWN_VALUE,
-      restoreEntry(entered, parameter.owner, undefined),
-    );
+  /** The value a registration passes as its handler. */
+  findHandler(callIndex: number, framework: GoRouterFramework, { entered, isWrapped }: GoRegisteredRoute): GoValueId | undefined {
+    return isWrapped
+      ? this.#handlers.findWrappedHandler(callIndex, framework, entered)
+      : this.#handlers.findHandler(callIndex, framework, entered);
   }
 }
 
@@ -96,11 +97,18 @@ class RouterScope {
   readonly #tracer: GoValueTracer;
   readonly #paths: GoPathReader;
   readonly #wrappers: GoRouterWrappers;
+  readonly #handlers: GoRouteHandlers;
   readonly #memo: OutcomeMemo<GoRouterPrefix>;
   /** Mounts by the constructor call that made the mounted router. */
   #mounts: ReadonlyMap<number, readonly Mount[]> = new Map();
 
-  constructor(project: GoProject, resolver: GoResolver, includesFile: (file: string) => boolean) {
+  constructor(
+    project: GoProject,
+    resolver: GoResolver,
+    handlers: GoRouteHandlers,
+    includesFile: (file: string) => boolean,
+  ) {
+    this.#handlers = handlers;
     this.#project = project;
     this.#resolver = resolver;
     this.#index = new GoValueIndex(project, resolver, includesFile);
@@ -121,19 +129,30 @@ class RouterScope {
     if (this.#wrappers.isBodyOfWrapper(callIndex, path)) return [];
 
     this.#tracer.budget.restart();
-    return this.#listPrefixes(callIndex, router).flatMap(({ entered, found: prefix }) =>
-      this.#paths.read(path, entered, 0).map((outcome) => ({ prefix, path: outcome.found, entered: outcome.entered })));
-  }
-
-  #listPrefixes(callIndex: number, router: GoValueId): RouterOutcomes {
     const callee = this.#resolver.resolveCallee(callIndex);
     const method = findFunctionDeclaration(callee);
-    if (method) {
-      const framework = this.#wrappers.findHeldFramework(this.#resolver.typeOf(this.#resolver.resolve(router)));
-      return framework && this.#mayPassHandler(callIndex) ? this.#readWrapper(callIndex, router, method.id, framework) : [];
-    }
+    if (method) return this.#listWrapperRoutes(callIndex, router, path, method.id);
+
     const mayBeRouter = UNTRACED_CALLEES.has(callee.kind) && this.#mayPassHandler(callIndex);
-    return this.#readRouter(router, NOT_ENTERED, 0).filter(({ found }) => found.framework !== undefined || mayBeRouter);
+    const prefixes = this.#readRouter(router, NOT_ENTERED, 0)
+      .filter(({ found }) => found.framework !== undefined || mayBeRouter);
+    return this.#joinPaths(prefixes, path).map((route) => ({ ...route, isWrapped: false }));
+  }
+
+  // `app.Get("timeout", time.Second)` on a type that holds a router looks up a key.
+  #listWrapperRoutes(callIndex: number, wrapper: GoValueId, path: GoValueId, methodId: string): readonly GoRegisteredRoute[] {
+    const framework = this.#wrappers.findHeldFramework(this.#resolver.typeOf(this.#resolver.resolve(wrapper)));
+    if (!framework) return [];
+    return this.#joinPaths(this.#readWrapper(callIndex, wrapper, methodId, framework), path)
+      .filter((route) => route.path.unresolvedPrefix === undefined
+        ? route.path.text === "" || route.path.text.startsWith("/")
+        : this.#handlers.findWrappedHandler(callIndex, framework, route.entered) !== undefined)
+      .map((route) => ({ ...route, isWrapped: true }));
+  }
+
+  #joinPaths(prefixes: RouterOutcomes, path: GoValueId): readonly Omit<GoRegisteredRoute, "isWrapped">[] {
+    return prefixes.flatMap(({ entered, found: prefix }) =>
+      this.#paths.read(path, entered, 0).map((outcome) => ({ prefix, path: outcome.found, entered: outcome.entered })));
   }
 
   // The prefix is that of the one router to which the wrapper passes its path as it is.

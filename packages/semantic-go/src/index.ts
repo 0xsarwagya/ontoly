@@ -1198,10 +1198,9 @@ function listRouteFacts(project: GoProject, framework: GoRouterFramework, origin
     if (!call.methodName || !framework.routeMethods.has(call.methodName) || call.argumentCount < 2) return [];
     const routes = tracer.listRoutes(callIndex).filter((route) => isRouteOf(route, framework));
     if (routes.length === 0) return [];
-    const handlerValue = project.flow.calls[callIndex]?.arguments.at(framework.handlerPosition);
     return routes.map((route) => {
-      const passedHandler = handlerValue === undefined ? undefined : tracer.findPassedValue(handlerValue, route.entered);
-      return goRouteFact(call, route, framework, routeHandlerId(project, call, passedHandler, handlers), origin);
+      const handlerId = routeHandlerId(project, call, tracer.findHandler(callIndex, framework, route), handlers);
+      return goRouteFact(call, route, framework, handlerId, origin);
     });
   });
 }

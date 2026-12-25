@@ -170,6 +170,30 @@ describe("Go calls that look like routes", () => {
   });
 });
 
+describe("Go calls on types that hold a router", () => {
+  const SERVER = `${GIN}\ntype server struct{ engine *gin.Engine }\n\nfunc (s *server) GET(name string, more ...any) {}\n`;
+  const callServer = (call: string) => `${SERVER}\nfunc main() {\ns := &server{gin.New()}\nvar id string\n${call}\n}\n`;
+
+  it.each([
+    ["a name", `s.GET("timeout", 5*len(id))`],
+    ["a pointer", `s.GET("database", &id)`],
+    ["a run-time end", `s.GET("session:"+id, 1)`],
+  ])("are no routes for a key with %s", (_, call) => {
+    expect(routesOf(callServer(call))).toEqual([]);
+  });
+
+  it.each([
+    ["a description", `s.GET("/users", list, "Lists users")`, ["list"]],
+    ["options", `s.GET("/users", list, struct{ isPublic bool }{true})`, ["list"]],
+    ["only an object", `s.GET("/users", &server{})`, []],
+  ])("are routes for a path with %s", (_, call, handlers) => {
+    const { symbols, relationships } = generateArtifacts({ "main.go": callServer(call) });
+    const handled = relationships.filter(({ type }) => type === "HANDLES").map(({ to }) => to.split(":").at(-1));
+
+    expect([symbols.filter(({ kind }) => kind === "Route").length, handled]).toEqual([1, handlers]);
+  });
+});
+
 describe("Go routes on routers that cannot be traced", () => {
   it.each([
     ["a reassigned group", "", `r := gin.New()\ng := r.Group("/a")\ng = r.Group("/b")\ng.GET("/users/"+id, list)`, "{g}"],

@@ -118,8 +118,9 @@ known, and its metadata names the rest in braces:
   `ontoly coverage` counts it as a missed route.
 
 A call such as `server.GET("/users", list)` to a method of the repository is a
-route when the method's type holds or embeds a router. The call gives the route's
-method, path and handler. The router's prefix is added when the method's body
+route when the method's type holds or embeds a router and the path is empty or starts
+with `/`. The call gives the route's method, path and handler; without an argument
+that can be a handler, the route has no `HANDLES` edge. The router's prefix is added when the method's body
 passes the path unchanged to one router whose prefix is known; otherwise
 `metadata.unresolvedPrefix` names the object, here `{server}`. The registrations
 in the body that use the caller's path are not routes themselves.
@@ -143,6 +144,10 @@ Known limits:
 - A path or prefix with more than 1,024 possible values counts as unknown.
 - A router function that is called again only for `chi.Walk` also gives its routes
   without the prefix of its mount.
+- A type that stores routes in a list and registers them later gives no routes, and
+  coverage counts one missed line for all of them.
+- A wrapper gives its routes an unknown prefix when it adds a prefix of its own, has
+  its own `Group()` method, or is created on several groups.
 - A `doc.go` that declares `package documentation` next to a package of another
   name can hide that package from the calls into it.
 

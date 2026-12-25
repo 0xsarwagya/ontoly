@@ -93,8 +93,11 @@ export class GoResolver {
 
   findElementType(type: GoType): GoType | undefined {
     const underlying = this.#underlyingType(type);
-    const hasElements = underlying.kind === "list" || underlying.kind === "channel" || underlying.kind === "map";
-    return hasElements ? this.resolveType(underlying.element) : undefined;
+    return "element" in underlying ? this.resolveType(underlying.element) : undefined;
+  }
+
+  isFunction(type: GoType): boolean {
+    return this.#underlyingType(type).kind === "function";
   }
 
   hasMethod(type: GoType, name: string): boolean {
