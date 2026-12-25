@@ -6,6 +6,7 @@ const fromRoot = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 export default defineConfig({
   test: {
     include: ["packages/**/tests/**/*.test.ts", "plugins/**/tests/**/*.test.ts"],
+    globalSetup: fromRoot("./vitest.global-setup.ts"),
     testTimeout: 20_000,
   },
   resolve: {
